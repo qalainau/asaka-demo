@@ -1,0 +1,427 @@
+---
+name: asaka
+description: Builds and customizes server-driven admin panels using Asaka (Filament-inspired admin panel for Laravel Go + PostgreSQL/SQLite + Inertia React). Use when defining Resources, Columns, Filters, Form Schemas (all 20 fields), Infolists, Action Modals, Relation Managers, Widgets, Custom Pages, Clusters, Real-time SSE Notifications, Async CSV Import/Export, Opt-in RBAC, Auth, Multi-Panel, Multi-Tenancy, SQLite Dialect, CLI generators (`--from-db`, `asaka:doctor`), Testing (`asakatest` / Playwright E2E), or syncing embedded UI stubs.
+---
+
+# Asaka — Server-Driven Admin Panel for Laravel Go
+
+Import package `github.com/qalainau/asaka/asaka` (and `github.com/qalainau/asaka/asaka/asakatest` for tests). Asaka compiles Go struct definitions into full CRUD, Inertia React pages, reactivity endpoints, relation managers, actions, and widgets over PostgreSQL.
+
+---
+
+## 1. Quick Setup & Mounting
+
+Build and mount a `*asaka.Panel` in `routes/web.go` (or a dedicated `admin` package):
+
+```go
+panel := asaka.New("Admin", "/admin").
+	WithPrimaryColor("indigo"). // cyan (default), indigo, emerald, amber, rose, violet, slate
+	WithBrandLogo("/logo.svg").
+	WithTopNavigation(false).
+	WithAuth(asaka.AuthConfig{
+		EnableRegistration: true,
+		EnableProfile:      true,
+		Table:              "users", // defaults: users / name / email / password
+		// Optional custom hooks (otherwise bcrypt against Table):
+		// Authenticate: func(ctx context.Context, email, password string) (*asaka.AuthUser, error)
+		// LoadUser:     func(ctx context.Context, id int64) (*asaka.AuthUser, error)
+	}).
+	WithTenancy("tenant_id", asaka.TenantConfig{
+		Label: "Workspace",
+		ListTenants: func(ctx context.Context) ([]asaka.TenantOption, error) {
+			return []asaka.TenantOption{{ID: "1", Name: "Acme"}}, nil
+		},
+		CreateTenant: func(ctx context.Context, name string) (*asaka.TenantOption, error) {
+			return &asaka.TenantOption{ID: "2", Name: name}, nil
+		},
+	}).
+	WithSiblingPanels(asaka.PanelLink{ID: "portal", Title: "Portal", Prefix: "/portal", Color: "emerald"}).
+	WithRBAC(asaka.RBACConfig{
+		Enabled:               true,          // default OFF (zero DB queries / zero overhead)
+		SuperAdminRole:        "super_admin", // bypasses all resource/ability checks
+		RegisterRolesResource: true,          // auto-registers Roles CRUD resource
+		// ResolveUserID: func(r *web.Request) string { ... } // defaults to Auth CurrentUser ID
+	}).
+	WithDialect(asaka.DialectPostgres). // or asaka.DialectSQLite for local dev / lightweight tests
+	WithPDFFontFile("/path/to/NotoSansJP-Regular.ttf"). // or WithPDFFont(ttfBytes) for UTF-8/CJK PDF exports
+	RegisterClusters(asaka.Cluster{Slug: "settings", Label: "Settings", Icon: "settings"}).
+	Register(OrdersResource(), ProductsResource()).
+	RegisterPages(ReportsPage()).
+	RegisterWidgets(RevenueStatsWidget(), SalesChartWidget())
+
+panel.Mount(route)
+```
+
+Additional `Panel` fields: `Guard func(*web.Request) *web.Response`, `TenantResolver func(context.Context) (any, bool)`, `NotificationRecipient func(*web.Request) string`, `AsyncRunner func(context.Context, func(context.Context))` (override background execution for async CSV jobs/tests), `PDFRenderer func(r *web.Request, res *Resource, records []map[string]any, single bool) ([]byte, error)` (override built-in PDF output with custom templates), `PDFFontPath` / `PDFFontBytes` / `PDFFontBoldPath` / `PDFFontBoldBytes`, `DashboardFilters []Filter`, `DashboardPollSec int`, `CollapsibleNavGroups bool`, `EnableActivityLog bool`. Use `panel.CurrentUser(r)` and `panel.SelectedTenantID(r)` inside custom handlers or callbacks.
+
+### Native PDF Export (`export.pdf` & `{id}/pdf`)
+
+Every registered resource automatically exposes two policy-, tenancy-, filter-, search-, tab-, and sort-aware PDF endpoints:
+- `GET {prefix}/{slug}/export.pdf` — A4 Landscape multi-page table report (up to 1,000 rows; append `?download=1` for `Content-Disposition: attachment`).
+- `GET {prefix}/{slug}/{id}/pdf` — A4 Portrait single-record detail sheet (respects `AllowsView`, `AllowsViewRecord`, tenancy, and BelongsTo joins).
+- **Zero-config default**: pure-Go PDF 1.4 engine (Helvetica / WinAnsi) with no external dependencies.
+- **Multilingual UTF-8 / Japanese / CJK**: call `panel.WithPDFFont(ttfBytes)` or `panel.WithPDFFontFile(path)` (and optionally set `PDFFontBoldBytes` / `PDFFontBoldPath`) to embed a TrueType font with automatic glyph subsetting via `gopdf`.
+- **Custom templates**: set `panel.PDFRenderer` to completely override PDF bytes for table reports (`single=false`) or single records (`single=true`).
+
+### Unified `AdminLayout`
+
+All Asaka Inertia pages (`Dashboard`, `ResourceIndex`, `ResourceCreate`, `ResourceView`, `ResourceEdit`, `CustomPage`) share a single unified shell component (`resources/js/components/AdminLayout.tsx`) that provides the sidebar/top-nav, panel switcher, tenant switcher, `Cmd+K` global search trigger, EN/JA i18n toggle, dark-mode toggle, and real-time `NotificationCenter` bell drawer.
+
+### Opt-in RBAC (`WithRBAC`)
+
+When `RBACConfig.Enabled` is `false` (default), Asaka runs zero RBAC queries and adds zero latency. When enabled:
+- Auto-creates `asaka_roles` and `asaka_user_roles` tables on first use.
+- Evaluates `asaka.RolePermissions` (`map[resourceSlug]map[ability]bool`, supporting `"*"` wildcards for resources and `"view"` / `"create"` / `"update"` / `"delete"` / `"*"` abilities).
+- Users with `SuperAdminRole` (default `"super_admin"`) bypass all checks.
+- Set `RegisterRolesResource: true` to expose a built-in Roles management UI in the panel.
+
+### SQLite Dialect (`WithDialect`)
+
+Default dialect is `asaka.DialectPostgres`. Call `panel.WithDialect(asaka.DialectSQLite)` for zero-setup local development or fast SQLite-backed tests; Asaka automatically rewrites PostgreSQL constructs (`ILIKE`, `BIGSERIAL`, `TIMESTAMPTZ`, `JSONB`, `NOW()`, `::text` / `::float8` / `::jsonb` casts) to SQLite-compatible SQL.
+
+---
+
+## 2. Resource Definition
+
+Declare a resource with `*asaka.Resource`:
+
+```go
+&asaka.Resource{
+	Slug:            "orders",
+	Table:           "orders",
+	Label:           "Orders",
+	SingularLabel:   "Order",
+	Icon:            "shopping-cart", // Lucide icon key
+	Group:           "Sales",
+	Cluster:         "",              // Optional Cluster.Slug
+	NavigationSort:  10,
+	NavigationBadge: func(ctx context.Context) (string, string) { return "4", "amber" },
+	DefaultSort:     "id",
+	DefaultDir:      "desc",
+	PerPage:         25,
+	PageMode:        "page",          // "modal" (default), "page", "slideover"
+	HasViewPage:     true,
+	SoftDeletes:     true,            // filters deleted_at IS NULL; adds trashed filter + restore/force-delete
+	ReorderColumn:   "sort_order",    // enables drag-and-drop row reordering
+	TableLayout:     "table",         // "table" (default), "grid", "split"
+	PollIntervalSec: 0,
+	SkipTenant:      false,           // true bypasses panel tenant scoping
+	Policy: asaka.Policy{
+		CanView:         func(r *web.Request) bool { return true },
+		CanCreate:       func(r *web.Request) bool { return true },
+		CanUpdate:       func(r *web.Request) bool { return true },
+		CanDelete:       func(r *web.Request) bool { return true },
+		CanViewRecord:   func(r *web.Request, rec map[string]any) bool { return true },
+		CanUpdateRecord: func(r *web.Request, rec map[string]any) bool { return rec["status"] != "locked" },
+		CanDeleteRecord: func(r *web.Request, rec map[string]any) bool { return rec["status"] == "draft" },
+	},
+	Hooks: asaka.ResourceHooks{
+		BeforeFill:   func(ctx context.Context, rec map[string]any) map[string]any { return rec },
+		BeforeCreate: func(ctx context.Context, data map[string]any) (map[string]any, error) { return data, nil },
+		AfterCreate:  func(ctx context.Context, id int64, data map[string]any) error { return nil },
+		BeforeUpdate: func(ctx context.Context, id int64, data map[string]any) (map[string]any, error) { return data, nil },
+		AfterUpdate:  func(ctx context.Context, id int64, data map[string]any) error { return nil },
+		BeforeDelete: func(ctx context.Context, id int64) error { return nil },
+		AfterDelete:  func(ctx context.Context, id int64) error { return nil },
+	},
+	Columns:        []asaka.Column{ /* ... */ },
+	Filters:        []asaka.Filter{ /* ... */ },
+	Tabs:           []asaka.TableTab{{Key: "open", Label: "Open", BadgeColor: "sky", WhereSQL: `"status" = $1`, WhereArgs: []any{"open"}}},
+	Groups:         []asaka.TableGroup{{Column: "status", Label: "Status", Collapsible: true}},
+	FormSchema:     asaka.Schema( /* ... */ ),
+	InfolistSchema: asaka.Infolist( /* ... */ ),
+	HeaderActions:  []asaka.Action{ /* ... */ },
+	RowActions:     []asaka.Action{ /* ... */ },
+	BulkActions:    []asaka.Action{ /* ... */ },
+	Relations:      []asaka.RelationTab{ /* ... */ },
+	HeaderWidgets:  []asaka.Widget{ /* ... */ },
+	FooterWidgets:  []asaka.Widget{ /* ... */ },
+}
+```
+
+### Columns
+
+| Constructor | Notes |
+| --- | --- |
+| `TextColumn(name, label)` | Plain text |
+| `BadgeColumn(name, label, options)` | Colored pill from `[]Option{{Value, Label, Color}}` |
+| `MoneyColumn(name, label)` | Right-aligned currency |
+| `DateColumn(name, label)` | Formatted date/timestamp |
+| `BelongsToColumn(name, label, relTable, relLabelCol)` | Resolves FK label |
+| `IconColumn(name, label)` / `BooleanColumn(name, label)` | Centered icon / boolean |
+| `ImageColumn(name, label)` / `ColorColumn(name, label)` | Thumbnail (`.MakeCircular()`) / color swatch |
+| `ToggleColumn(name, label)` / `CheckboxColumn(name, label)` | Inline-editable boolean |
+| `SelectColumn(name, label, options)` / `TextInputColumn(name, label)` | Inline-editable select / text |
+
+Column modifiers: `.MakeSortable()`, `.MakeSearchable()`, `.MakeEditable()`, `.MakeCopyable()`, `.MakeToggleable(hiddenByDefault ...bool)`, `.WithDescriptionCol(col)`, `.WithPrefix(p)`, `.WithSuffix(s)`, `.WithLimit(n)`, `.MakeWrap()`, `.WithTooltip(t)`, `.WithPlaceholder(p)`, `.WithURLCol(col)`, `.MakeCircular()`, `.SummarizeSum()`, `.SummarizeAvg()`, `.SummarizeCount()`, `.SummarizeRange()`.
+
+### Filters
+
+- `SelectFilter(name, label, options)`
+- `DateRangeFilter(name, label)`
+- `NumberRangeFilter(name, label)`
+- `TernaryFilter(name, label, trueLabel, falseLabel)`
+- `CustomFilter(name, label, whereSQL, args...)`
+
+---
+
+## 3. Forms & Schemas
+
+Compose `Resource.FormSchema` with `asaka.Schema(...)` and wrap each `Field` with `.Node()` (or `asaka.FieldNode(f)`).
+
+### Layout Nodes
+
+- `Section(label, children...)` — `.WithDescription(d)`, `.WithColumns(n)`, `.WithIcon(i)`, `.MakeCollapsible()`, `.MakeCollapsed()`, `.MakeAside()`
+- `Tabs(Tab(label, children...)...)`
+- `Grid(cols, children...)`
+- `Wizard(WizardStep(label, children...)...)`
+- `Split(children...)` — 2-column main + sidebar split
+- `Fieldset(label, children...)`
+- `Callout(label, content, tone)` — `tone`: `info`, `success`, `warning`, `danger`
+- `PlaceholderNode(label, content)`
+
+### Conditional Reactivity (Client-Side)
+
+Attach to any `SchemaNode` (container or field):
+- `.VisibleWhen(field, op, val)` / `.VisibleWhenIn(field, values...)`
+- `.RequiredWhen(field, op, val)`
+- `.DisabledWhen(field, op, val)`
+
+Operators (`Condition.Op`): `"=="`, `"!="`, `"in"`, `"not_in"`, `">"`, `"<"`, `">="`, `"<="`, `"truthy"`, `"falsy"`.
+
+### All Form Field Constructors
+
+- **Text & Numbers**: `TextInput(name, label)`, `EmailInput(name, label)`, `NumberInput(name, label)`, `PasswordInput(name, label)`, `TextareaInput(name, label)`, `HiddenInput(name)`
+- **Date & Time**: `DateInput(name, label)`, `DateTimeInput(name, label)`, `TimeInput(name, label)`
+- **Selection**: `SelectInput(name, label, options)`, `BelongsToSelect(name, label, relTable, relLabelCol)`, `RadioInput(name, label, options)`, `ToggleButtonsInput(name, label, options)`, `CheckboxListInput(name, label, options)`
+- **Booleans & Controls**: `CheckboxInput(name, label)`, `ToggleInput(name, label)`, `ColorPickerInput(name, label)`, `SliderInput(name, label)`
+- **Rich & Structured**: `FileUploadInput(name, label)`, `RichEditorInput(name, label)`, `MarkdownEditorInput(name, label)`, `CodeEditorInput(name, label)`, `TagsInput(name, label)`, `KeyValueInput(name, label)`, `Repeater(name, label, subFields...)`, `BuilderInput(name, label, Block(type, label, fields...)...)`, `CustomField(name, label, componentName)`
+
+Common `Field` modifiers: `.MakeRequired()`, `.MakeUnique()`, `.MakeSearchable()`, `.MakeMultiple()`, `.MakeInline()`, `.MakeSpanFull()`, `.WithColumns(n)`, `.WithMin(n)`, `.WithMax(n)`, `.WithStep(s)`, `.WithDefault(v)`, `.WithPlaceholder(p)`, `.WithHelperText(t)`, `.WithHint(h)`, `.WithPrefix(p)`, `.WithSuffix(s)`, `.WithAccept(a)`, `.WithMaxSizeKB(kb)`, `.WithSuggestions(items...)`, `.WithKeyLabel(l)`, `.WithValueLabel(l)`, `.WithLanguage(lang)`, `.WithAddLabel(l)`, `.WithValidator(func(val any) string)`, `.MakeDisabled()`, `.MakeReadOnly()`, `.MakeDehydrated(save bool)`, `.MakeHiddenOn("create"|"edit")`.
+
+### Live Reactivity, Async Search & Inline Option Creation
+
+```go
+asaka.BelongsToSelect("customer_id", "Customer", "customers", "name").
+	MakeAsyncSearch().
+	WithCreateOptionForm(
+		asaka.TextInput("name", "Name").MakeRequired().Node(),
+		asaka.EmailInput("email", "Email").MakeRequired().Node(),
+	).
+	MakeLive(250).
+	WithAfterStateUpdated(func(ctx context.Context, state map[string]any, set func(string, any)) {
+		set("billing_email", "auto@example.com")
+	}).
+	Node()
+
+asaka.SelectInput("city", "City", nil).
+	WithOptionsResolver(func(ctx context.Context, state map[string]any) ([]asaka.Option, error) {
+		return loadCitiesForCountry(ctx, state["country"])
+	}).
+	Node()
+```
+
+---
+
+## 4. Infolists
+
+Set `HasViewPage: true` and `Resource.InfolistSchema` (if omitted, `EffectiveInfolist()` auto-synthesizes one from `Columns` and `EffectiveFields()`).
+
+- **Layouts**: `Infolist(nodes...)`, `InfoSplit(children...)`, `InfoSection(label, children...)`, `InfoTabs(InfoTab(label, children...)...)`, `InfoGrid(cols, children...)`, `InfoFieldset(label, children...)`.
+  - Node modifiers: `.WithDescription(d)`, `.WithIcon(i)`, `.WithColumns(n)`, `.MakeCollapsible()`, `.MakeCollapsed()`, `.MakeAside()`, `.VisibleWhen(field, op, val)`.
+- **Entries** (wrap with `.Node()` or `EntryNode(e)`):
+  - `TextEntry(name, label)`, `BadgeEntry(name, label, options)`, `IconEntry(name, label)`, `BooleanEntry(name, label)`, `ImageEntry(name, label)`, `ColorEntry(name, label)`, `MoneyEntry(name, label)`, `DateEntry(name, label)`, `KeyValueEntry(name, label)`, `CodeEntry(name, label)`, `RepeatableEntry(name, label, subEntries...)`.
+  - Entry modifiers: `.MakeCopyable()`, `.MakeBadge()`, `.WithColor(c)`, `.WithIcon(i)`, `.WithLimit(n)`, `.WithPlaceholder(p)`, `.WithPrefix(p)`, `.WithSuffix(s)`, `.MakeSpanFull()`, `.WithLanguage(lang)`, `.MakeCircular()`, `.WithSize(px)`, `.WithURL(u, openInNewTab)`.
+
+---
+
+## 5. Actions & Notifications
+
+### Actions
+
+Attach to `Resource.HeaderActions`, `RowActions`, `BulkActions`, or `Page.HeaderActions`:
+
+```go
+asaka.NewAction("approve", "Approve").
+	WithIcon("check").
+	WithTone("emerald"). // default, emerald, sky, amber, rose
+	WithModal("Approve Order", "Optionally add a note.", "Approve").
+	AsSlideOver().       // optional: render modal as slide-over drawer
+	WithForm(
+		asaka.TextareaInput("note", "Internal Note").MakeRequired().Node(),
+	).
+	WithVisible(func(rec map[string]any) bool { return rec["status"] == "pending" }).
+	WithDisabled(func(rec map[string]any) bool { return false }).
+	WithRunForm(func(ctx context.Context, ids []int64, data map[string]any) (string, error) {
+		return fmt.Sprintf("Approved %d order(s).", len(ids)), nil
+	})
+```
+
+For actions without a form, use `.WithConfirm("Are you sure?")` and `.WithRun(func(ctx context.Context, ids []int64) (string, error))`. For link actions, use `.WithURL(u, openInNewTab...)` or `.WithURLFunc(func(rec map[string]any) string, openInNewTab...)`. Group actions under a dropdown with `.WithGroup("More")`.
+
+### Notifications
+
+```go
+// Session toast (rendered on next Inertia response)
+asaka.Notify("Order approved").
+	Success(). // Success(), Warning(), Danger(), Info()
+	WithBody("Invoice #1042 queued.").
+	WithIcon("check-circle").
+	WithDuration(5000). // or .Persistent()
+	WithAction("View", "/admin/orders/42").
+	Send(r)
+
+// Persistent database notification (auto-creates asaka_notifications table & pushes via SSE)
+_ = asaka.Notify("Export ready").
+	Info().
+	WithAction("Download", "/admin/exports/orders.csv", true).
+	SendToDatabase(ctx, recipientID) // "" for panel-wide
+```
+
+### Real-Time SSE Notifications
+
+- Endpoint: `GET {prefix}/notifications/stream` (`Content-Type: text/event-stream`, 25s keep-alive `: ping`, emits `event: notification`).
+- `SendToDatabase(...)` publishes directly to the in-process notification hub so `NotificationCenter.tsx` (`EventSource`) displays a live toast and updates the unread bell badge immediately without polling.
+
+### Async CSV Export & Import
+
+- **Async CSV Export** (`POST {prefix}/{slug}/export-async`): Runs a background export (up to 100,000 rows, preserving active filters, search, and tenant scope), writes the file to `storage/app/private/asaka-exports/`, and sends a database/SSE notification containing a download link (`GET {prefix}/exports/{filename}`). The UI displays an **Async CSV** button when `meta.total > 1000`.
+- **Async CSV Import** (`POST {prefix}/{slug}/import-async`): Supports an interactive **column-mapping UI** in the Import CSV modal and processes up to 50,000 rows (10 MB max body) using per-row PostgreSQL `SAVEPOINT`s so invalid rows never abort valid rows. Sends a database/SSE notification with imported/failed counts and, if any rows fail, a downloadable error-row CSV link (`GET {prefix}/exports/{filename}`).
+- Set `panel.AsyncRunner` to delegate async export/import jobs to a custom queue worker or run them synchronously in tests.
+
+---
+
+## 6. Relation Managers
+
+Add `asaka.RelationTab` entries to `Resource.Relations`. Supported `Type` values: `"has_many"` (default), `"has_one"`, `"belongs_to_many"`.
+
+```go
+// HasMany / HasOne
+asaka.RelationTab{
+	Slug:       "items",
+	Label:      "Line Items",
+	Type:       "has_many", // or "has_one"
+	Table:      "order_items",
+	ForeignKey: "order_id",
+	Columns:    []asaka.Column{asaka.TextColumn("sku", "SKU"), asaka.MoneyColumn("price", "Price")},
+	FormSchema: asaka.Schema(asaka.TextInput("sku", "SKU").MakeRequired().Node()),
+	CanCreate:  true,
+	CanUpdate:  true,
+	CanDelete:  true,
+}
+
+// BelongsToMany with Attach / Detach + Pivot fields
+asaka.RelationTab{
+	Slug:            "tags",
+	Label:           "Tags",
+	Type:            "belongs_to_many",
+	Table:           "tags",
+	PivotTable:      "order_tag",
+	ParentPivotKey:  "order_id",
+	RelatedPivotKey: "tag_id",
+	TitleColumn:     "name",
+	Columns:         []asaka.Column{asaka.TextColumn("name", "Tag")},
+	PivotFields:     []asaka.Field{asaka.TextInput("note", "Pivot Note")},
+	CanAttach:       true,
+	CanDetach:       true,
+}
+```
+
+---
+
+## 7. Widgets, Custom Pages & Clusters
+
+### Widgets
+
+Register on `panel.RegisterWidgets(...)`, `Resource.HeaderWidgets`, `Resource.FooterWidgets`, or `Page.Widgets`:
+
+- `asaka.StatsWidget(id, heading, func(ctx context.Context, filters map[string]string) ([]asaka.WidgetStat, error))` — `WidgetStat{Label, Value, Description, Trend, TrendUp, Tone, Icon, URL, Sparkline}`
+- `asaka.ChartWidget(id, heading, chartType, func(ctx context.Context, filters map[string]string) (asaka.ChartData, error))` — `chartType`: `"line"`, `"bar"`, `"doughnut"`, `"pie"`, `"area"`
+- `asaka.TableWidget(id, heading, columns, func(ctx context.Context, filters map[string]string) ([]map[string]any, error))`
+- Modifiers: `.WithDescription(d)`, `.WithColumnSpan(1|2)`, `.WithSort(n)`, `.WithPolling(sec)`, `.WithAction(label, url)`.
+
+### Custom Pages & Clusters
+
+```go
+panel.RegisterClusters(asaka.Cluster{
+	Slug: "settings", Label: "Settings", Icon: "settings", Group: "System", Sort: 100,
+})
+
+panel.RegisterPages(&asaka.Page{
+	Slug:        "general-settings",
+	Title:       "General Settings",
+	Icon:        "sliders",
+	Cluster:     "settings", // renders inside cluster sub-nav; routes at <prefix>/pages/<slug>
+	SubmitLabel: "Save settings",
+	FormSchema:  asaka.Schema(asaka.TextInput("site_name", "Site Name").MakeRequired().Node()),
+	CanAccess:   func(r *web.Request) bool { return true },
+	LoadState:   func(ctx context.Context) (map[string]any, error) { return map[string]any{"site_name": "Asaka"}, nil },
+	OnSubmit:    func(ctx context.Context, data map[string]any) (string, error) { return "Settings saved.", nil },
+	// Optional: Component (defaults to "Admin/CustomPage"), InfolistSchema, HeaderActions, Widgets
+})
+```
+
+---
+
+## 8. CLI Generators, Schema Doctor, Testing, CSRF & Stub Parity
+
+### CLI Generators (`cmd/asaka`) & `asaka:doctor`
+
+```bash
+go run ./cmd/asaka install [--force]
+go run ./cmd/asaka make:resource <Name> [--table=...] [--dir=admin] [--force]
+go run ./cmd/asaka make:resource <Name> --from-db [--table=...] [--dsn=...] [--dir=admin] [--force]
+go run ./cmd/asaka make:page <Name> [--dir=admin] [--force]
+go run ./cmd/asaka make:widget <Name> [--type=stats|chart|table] [--dir=admin] [--force]
+go run ./cmd/asaka make:relation-manager <Resource> <Relation> [--dir=admin] [--force]
+
+# Verify registered resources, columns, fields, filters, relations, soft-deletes,
+# reorder, and tenancy columns against the live PostgreSQL schema:
+go run . asaka:doctor # or: laravel asaka:doctor
+```
+
+- `--from-db` introspects PostgreSQL tables, column types, constraints, and foreign keys (`DATABASE_URL` / `.env` or `--dsn`) to scaffold a complete `asaka.Resource` Go file.
+- `asaka:doctor` calls `panel.Doctor(ctx)` against `information_schema.columns`, prints a formatted report via `asaka.FormatDoctorReport(issues)`, and exits non-zero if any `"error"` severity mismatches are found.
+
+### Testing (`asakatest`, PostgreSQL Feature Tests & Playwright E2E)
+
+```go
+h := asakatest.New(t, panel) // mounts panel onto isolated router & checks route conflicts
+h.AssertResourceRegistered("orders")
+h.AssertPageRegistered("general-settings")
+h.AssertWidgetRegistered("revenue-stats")
+h.AssertRouteRegistered("POST", "/admin/orders/actions/{action}")
+h.AssertStatus(rec, http.StatusOK)
+h.AssertForbidden(rec)
+```
+
+```bash
+# Unit, stub-parity, and PostgreSQL feature tests
+go test ./...
+
+# Lightweight Playwright E2E smoke tests (defaults to http://127.0.0.1:8000)
+E2E_BASE_URL=http://127.0.0.1:8000 npm run test:e2e
+```
+
+### Frontend CSRF Helper (`asakaHeaders`)
+
+All custom `fetch(...)` calls from React admin components MUST include CSRF headers from `resources/js/lib/csrf.ts`:
+
+```ts
+import { asakaHeaders } from '@/lib/csrf';
+
+await fetch('/admin/orders/1/inline', {
+    method: 'PATCH',
+    headers: asakaHeaders(), // sets Accept, X-Requested-With, X-XSRF-TOKEN, Content-Type: application/json
+    body: JSON.stringify(payload),
+});
+// For multipart/FormData uploads, pass asakaHeaders(false) to omit Content-Type.
+```
+
+### Embedded UI Stubs Byte-Parity Rule
+
+`asaka/stubs/` embeds the 20 Core React/TypeScript files installed by `asaka install`. Whenever you edit any Asaka Core UI file under `resources/js/` (listed in `asaka/stubs/embed.go`), you MUST mirror the exact same change to the matching file under `asaka/stubs/` and verify byte-for-byte parity:
+
+```bash
+go test ./asaka/stubs
+```

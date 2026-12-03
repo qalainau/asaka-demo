@@ -1,0 +1,12 @@
+/app
+/dist
+/node_modules
+/.vite
+/public/build
+/public/hot
+/bootstrap/ssr
+.env
+/storage/framework/air
+/storage/framework/air-queue
+/test-results
+/playwright-report

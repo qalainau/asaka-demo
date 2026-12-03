@@ -1,0 +1,79 @@
+# Asaka Demo
+
+[![CI](https://github.com/qalainau/asaka-demo/actions/workflows/ci.yml/badge.svg)](https://github.com/qalainau/asaka-demo/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+
+**Standalone 10,000-row demo application for [Asaka](https://github.com/qalainau/asaka)** — a server-driven admin panel framework for [Laravel Go](https://github.com/laravel/go) + PostgreSQL + Inertia v3 + React.
+
+**[Live Demo (demo.asakago.com/admin)](https://demo.asakago.com/admin)** · **[Asaka Core Package](https://github.com/qalainau/asaka)** · **[Documentation](https://asakago.com/docs)**
+
+![Asaka Dashboard](docs/dashboard.png)
+
+![Asaka Orders Table](docs/screenshot.png)
+
+## What's Inside
+
+This repository is a complete, runnable Laravel Go application that imports `github.com/qalainau/asaka` as a regular Go module (`go.mod`) and demonstrates all Asaka Core features out of the box:
+
+- **10,000 seeded PostgreSQL rows** (`Orders`, `Customers`, `ActivityLogs`, plus a full 20-field `FormDemos` showcase)
+- **Live Dashboard** with KPI stats & revenue charts
+- **CRUD tables & dedicated pages** (List with tabs, Create, View / Infolist, Edit, Soft Deletes, Row Reordering)
+- **BelongsTo relations**, inline cell editing, query builder filters, relation manager tabs
+- **`Cmd+K` global search**, EN/JA i18n, dark mode
+- **Real-time SSE notifications**, async CSV import/export, and native Go PDF export (`export.pdf` & `{id}/pdf`)
+- **Feature tests (PostgreSQL)** and **Playwright E2E smoke tests**
+
+> **Note:** The hosted preview at `demo.asakago.com/admin` also showcases optional commercial Pro views (Sheet, Pivot, Scheduler, Shift, Kanban, SplitView, Flow) which are maintained separately. Everything in Asaka Core is MIT and included here.
+
+## Prerequisites
+
+- **Go 1.27+**
+- **Node.js 22+**
+- **PostgreSQL 16+**
+
+## Run Locally
+
+```bash
+git clone https://github.com/qalainau/asaka-demo.git
+cd asaka-demo
+cp .env.example .env
+# Point DATABASE_URL in .env to your local PostgreSQL database
+
+npm install && npm run build
+go run . migrate --seed
+go run .
+```
+
+Open `http://127.0.0.1:8000/admin`.
+
+### Useful Commands
+
+```bash
+# Verify registered Asaka resources against your live PostgreSQL schema
+go run . asaka:doctor
+
+# Re-sync embedded Core React/TypeScript UI stubs from github.com/qalainau/asaka
+go run github.com/qalainau/asaka/cmd/asaka install --force
+```
+
+## Testing
+
+```bash
+# Go vet & PostgreSQL feature tests
+go vet ./...
+go test -count=1 ./tests/...
+
+# Frontend typecheck & production build
+npm run types:check && npm run build
+
+# Playwright E2E smoke tests against a running app
+E2E_BASE_URL=http://127.0.0.1:8000 npm run test:e2e
+```
+
+## License
+
+MIT
+
+---
+
+Built in Asaka, Japan.
