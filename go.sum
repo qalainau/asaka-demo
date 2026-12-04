@@ -51,8 +51,8 @@ github.com/phpdave11/gofpdi v1.0.14-0.20211212211723-1f10f9844311/go.mod h1:vBmV
 github.com/pkg/errors v0.8.1 h1:iURUrRGxPUNPdy5/HRSm+Yj6okJ6UtLINN0Q9M4+h3I=
 github.com/pkg/errors v0.8.1/go.mod h1:bwawxfHBFNV+L2hUp1rHADufV3IMtnDRdf1r5NINEl0=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
-github.com/qalainau/asaka v0.9.1 h1:k/srxfQrxMEsupqj7v1axQqZ7Kz2sF9BTsnJtuKn/v8=
-github.com/qalainau/asaka v0.9.1/go.mod h1:8WsWU78WgFejFj2eKfOexMzbdN1r+8iAUM2++ZuxXhM=
+github.com/qalainau/asaka v0.9.2 h1:SL+5zKjZjpwUcXmq8aLomfIXFe3pzAZB0RueXtPdPu0=
+github.com/qalainau/asaka v0.9.2/go.mod h1:8WsWU78WgFejFj2eKfOexMzbdN1r+8iAUM2++ZuxXhM=
 github.com/redis/go-redis/v9 v9.23.0 h1:/TTVdJa8BRNsybwwGGnmiYktHNlUXtbOQxlWpHBPL3s=
 github.com/redis/go-redis/v9 v9.23.0/go.mod h1:EWP2UUk+XDaI1s5nQB5mablZN6vccXlmBQTyfnF87D0=
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec h1:W09IVJc94icq4NjY3clb7Lk8O1qJ8BdBEF8z0ibU0rE=

@@ -184,4 +184,22 @@ test.describe('Asaka E2E Smoke Tests', () => {
 
         errors.assertClean();
     });
+
+    test('RTL toggle and ?dir=rtl switch document direction cleanly', async ({ page }) => {
+        const errors = trackErrors(page);
+
+        await page.goto('/admin/orders');
+        const dirToggle = page.getByRole('button', { name: /switch layout direction/i });
+        await expect(dirToggle).toBeVisible();
+        await dirToggle.click();
+        await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
+
+        await page.goto('/admin?dir=ltr');
+        await expect(page.locator('html')).toHaveAttribute('dir', 'ltr');
+
+        await page.goto('/admin/orders?dir=rtl');
+        await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
+
+        errors.assertClean();
+    });
 });
