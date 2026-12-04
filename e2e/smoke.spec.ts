@@ -186,7 +186,7 @@ test.describe('Asaka E2E Smoke Tests', () => {
     });
 
     test('RTL toggle and ?dir=rtl switch document direction cleanly', async ({ page }) => {
-        const errors = trackErrors(page);
+        const errors = attachErrorListeners(page);
 
         await page.goto('/admin/orders');
         const dirToggle = page.getByRole('button', { name: /switch layout direction/i });
