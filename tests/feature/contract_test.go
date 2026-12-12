@@ -3,6 +3,9 @@ package feature_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/qalainau/asaka-demo/admin"
@@ -41,6 +44,7 @@ func TestDemoPanelHoldsItsFormContract(t *testing.T) {
 func TestDemoPanelHoldsItsFormContractWithWrites(t *testing.T) {
 	admin.Demo.WithContract(asaka.ContractConfig{Enabled: true, FormScenarios: true})
 	t.Cleanup(func() { admin.Demo.WithContract(asaka.ContractConfig{}) })
+	removeContractUploads(t)
 	client := tests.New(t).WithoutRedirects() // the check reads the redirect itself
 	ctx := client.Context()
 	customerID := seedCustomer(t, ctx, "Contract Co", "Aoi", "aoi@contract.test", "standard", 1)
@@ -58,4 +62,24 @@ func TestDemoPanelHoldsItsFormContractWithWrites(t *testing.T) {
 	}
 
 	asakatest.CheckContract(t, admin.Demo, serve, asakatest.ContractWrites(), asakatest.ContractActions())
+}
+
+// The check uploads tiny files named *_contract.<ext> to the panel's upload folder (relative to this
+// package when tests run); remove the ones this test created and leave everything else.
+func removeContractUploads(t *testing.T) {
+	t.Helper()
+	pattern := filepath.Join("public", "uploads", "asaka", "*_contract.*")
+	before := map[string]bool{}
+	existing, _ := filepath.Glob(pattern)
+	for _, f := range existing {
+		before[f] = true
+	}
+	t.Cleanup(func() {
+		created, _ := filepath.Glob(pattern)
+		for _, f := range created {
+			if !before[f] && strings.Contains(filepath.Base(f), "_contract.") {
+				_ = os.Remove(f)
+			}
+		}
+	})
 }

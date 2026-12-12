@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 
 async function runContractSteps(
     page: Page,
-    steps: { action: string; selector?: string; value?: string; name?: string }[],
+    steps: { action: string; selector?: string; value?: string; name?: string; file?: { name: string; mime: string; base64: string } }[],
 ) {
     for (const step of steps) {
         const target = page.locator(step.selector || 'html').first(); // a selector means its first match, as querySelector does
@@ -12,6 +12,11 @@ async function runContractSteps(
                 break;
             case 'fill':
                 await target.fill(step.value ?? '');
+                break;
+            case 'upload':
+                await page
+                    .locator(step.selector!)
+                    .setInputFiles({ name: step.file!.name, mimeType: step.file!.mime, buffer: Buffer.from(step.file!.base64, 'base64') });
                 break;
             case 'select':
                 await target.selectOption(step.value ?? '');

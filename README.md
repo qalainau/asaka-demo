@@ -13,7 +13,7 @@
 
 ## What's Inside
 
-This repository is a complete, runnable Laravel Go application that imports `github.com/qalainau/asaka` (v0.43.1) as a regular Go module (`go.mod`), installs it as a package (`asaka.Package`) and demonstrates Asaka Core features out of the box. The panel has no login (`WithoutAuth()`) because this is a public demo; a real app needs its own access control.
+This repository is a complete, runnable Laravel Go application that imports `github.com/qalainau/asaka` (v0.44.0) as a regular Go module (`go.mod`), installs it as a package (`asaka.Package`) and demonstrates Asaka Core features out of the box. The panel has no login (`WithoutAuth()`) because this is a public demo; a real app needs its own access control.
 
 - **10,000 seeded PostgreSQL rows** (`Orders`, `Customers`, `ActivityLogs`, plus a full 20-field `FormDemos` showcase)
 - **Live Dashboard** with KPI stats & revenue charts
@@ -54,7 +54,7 @@ Open `http://127.0.0.1:8000/admin`.
 go run . asaka:doctor
 
 # Re-sync embedded Core React/TypeScript UI stubs from github.com/qalainau/asaka
-go run github.com/qalainau/asaka/cmd/asaka@v0.43.1 install --force
+go run github.com/qalainau/asaka/cmd/asaka@v0.44.0 install --force
 ```
 
 ## Testing
