@@ -15,8 +15,8 @@ import (
 	"go.laravel.com/db"
 
 	"github.com/qalainau/asaka-demo/admin"
-	"github.com/qalainau/asaka/asaka"
 	"github.com/qalainau/asaka-demo/tests"
+	"github.com/qalainau/asaka/asaka"
 )
 
 func cleanupExportArtifact(t testing.TB, filename string) {

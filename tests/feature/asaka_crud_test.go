@@ -13,9 +13,9 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/routing"
 
-	"github.com/qalainau/asaka/asaka"
 	"github.com/qalainau/asaka-demo/bootstrap"
 	"github.com/qalainau/asaka-demo/tests"
+	"github.com/qalainau/asaka/asaka"
 )
 
 func seedCustomer(t testing.TB, ctx context.Context, company, contact, email, rank string, totalSales int64) int64 {
@@ -152,7 +152,7 @@ func TestOrdersIndexSearchSortPaginationFiltersAndQueryBuilder(t *testing.T) {
 			{"field": "amount", "op": ">=", "value": "8000"},
 		},
 	})
-	andRes := client.Get("/admin/orders?filter_qb=" + url.QueryEscape(string(andQB))).
+	andRes := client.Get("/admin/orders?filter_qb="+url.QueryEscape(string(andQB))).
 		AssertOK().
 		AssertProp("meta.total", float64(1))
 	andRecs := andRes.Prop[[]map[string]any]("records")
@@ -168,7 +168,7 @@ func TestOrdersIndexSearchSortPaginationFiltersAndQueryBuilder(t *testing.T) {
 			{"field": "item_summary", "op": "contains", "value": "Optical Sensor"},
 		},
 	})
-	orRes := client.Get("/admin/orders?filter_qb=" + url.QueryEscape(string(orQB))).
+	orRes := client.Get("/admin/orders?filter_qb="+url.QueryEscape(string(orQB))).
 		AssertOK().
 		AssertProp("meta.total", float64(2))
 	if got := len(orRes.Prop[[]map[string]any]("records")); got != 2 {

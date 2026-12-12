@@ -15,9 +15,9 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/qalainau/asaka-demo/admin"
-	"github.com/qalainau/asaka/asaka"
 	"github.com/qalainau/asaka-demo/bootstrap"
 	"github.com/qalainau/asaka-demo/tests"
+	"github.com/qalainau/asaka/asaka"
 )
 
 func seedAuthUser(t testing.TB, ctx context.Context, name, email, password string) int64 {
