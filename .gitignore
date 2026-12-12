@@ -10,3 +10,4 @@
 /storage/framework/air-queue
 /test-results
 /playwright-report
+/tests/feature/storage

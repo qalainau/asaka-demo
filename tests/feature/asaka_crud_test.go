@@ -297,7 +297,7 @@ func TestOrdersFullCRUDLifecycle(t *testing.T) {
 }
 
 func TestSoftDeleteRestoreAndForceDeleteLifecycle(t *testing.T) {
-	panel := asaka.New("SoftDelete Panel", "/sd-admin").Register(&asaka.Resource{
+	panel := asaka.New("SoftDelete Panel", "/sd-admin").WithoutAuth().Register(&asaka.Resource{
 		Slug:          "customers",
 		Table:         "customers",
 		Label:         "Customers",
@@ -379,7 +379,13 @@ func TestSoftDeleteRestoreAndForceDeleteLifecycle(t *testing.T) {
 		AssertOK().
 		AssertProp("meta.total", float64(1))
 
-	// 3. Force delete permanently removes the row
+	// 3. Force delete permanently removes the row, but only one that is in the trash
+	client.WithoutRedirects().Delete(fmt.Sprintf("/sd-admin/customers/_api/force-delete/%d", custID)).
+		AssertNotFound()
+	client.AssertDatabaseHas("customers", db.Values{"id": custID})
+
+	client.WithoutRedirects().Delete(fmt.Sprintf("/sd-admin/customers/%d", custID)).
+		AssertRedirect("/sd-admin/customers")
 	client.WithoutRedirects().Delete(fmt.Sprintf("/sd-admin/customers/_api/force-delete/%d", custID)).
 		AssertRedirect("/sd-admin/customers")
 

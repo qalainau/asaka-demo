@@ -158,7 +158,7 @@ func TestPanelWithAuthRBACAndTenancyEnforcement(t *testing.T) {
 	viewerClient.WithoutRedirects().PostJSON("/sec-admin/login", map[string]any{
 		"email":    "viewer@asaka.test",
 		"password": "secret123",
-	}).AssertRedirect("/sec-admin")
+	}).AssertOK().AssertJSON(map[string]any{"redirect": "/sec-admin"})
 
 	viewerClient.Get("/sec-admin/orders").
 		AssertOK().
@@ -195,7 +195,7 @@ func TestPanelWithAuthRBACAndTenancyEnforcement(t *testing.T) {
 
 	// Logout clears session.
 	viewerClient.WithoutRedirects().PostJSON("/sec-admin/logout", map[string]any{}).
-		AssertRedirect("/sec-admin/login")
+		AssertOK().AssertJSON(map[string]any{"redirect": "/sec-admin/login"})
 	viewerClient.WithoutRedirects().Get("/sec-admin/orders").
 		AssertRedirect("/sec-admin/login")
 
@@ -204,12 +204,12 @@ func TestPanelWithAuthRBACAndTenancyEnforcement(t *testing.T) {
 	editorClient.WithoutRedirects().PostJSON("/sec-admin/login", map[string]any{
 		"email":    "editor@asaka.test",
 		"password": "secret123",
-	}).AssertRedirect("/sec-admin")
+	}).AssertOK().AssertJSON(map[string]any{"redirect": "/sec-admin"})
 
 	// Explicitly switch to Tenant A.
 	editorClient.WithoutRedirects().PostJSON("/sec-admin/tenant/switch", map[string]any{
 		"tenant_id": strconv.FormatInt(tenantA, 10),
-	}).AssertRedirect("/sec-admin")
+	}).AssertOK().AssertJSON(map[string]any{"redirect": "/sec-admin"})
 
 	// Switching to an unlisted tenant is blocked with 403.
 	editorClient.PostJSON("/sec-admin/tenant/switch", map[string]any{
@@ -251,15 +251,16 @@ func TestPanelWithAuthRBACAndTenancyEnforcement(t *testing.T) {
 		"amount":       2000,
 	})
 
-	// Row action on Tenant B's order is blocked with 403.
+	// Row action on Tenant B's order: the row is skipped as not found and nothing runs on it.
 	editorClient.PostJSON("/sec-admin/orders/actions/mark_shipped", map[string]any{
 		"ids": []int64{orderB},
-	}).AssertForbidden()
+	}).AssertOK().AssertProp("bulkResult.skipped", float64(1)).AssertProp("bulkResult.done", float64(0))
+	client.AssertDatabaseHas("orders", db.Values{"id": orderB, "status": "pending"})
 
 	// Switch to Tenant B -> now Tenant B's order IS accessible and Tenant A's is 404.
 	editorClient.WithoutRedirects().PostJSON("/sec-admin/tenant/switch", map[string]any{
 		"tenant_id": strconv.FormatInt(tenantB, 10),
-	}).AssertRedirect("/sec-admin")
+	}).AssertOK().AssertJSON(map[string]any{"redirect": "/sec-admin"})
 
 	editorClient.Get(fmt.Sprintf("/sec-admin/orders/%d", orderB)).
 		AssertOK().
@@ -273,7 +274,7 @@ func TestPanelWithAuthRBACAndTenancyEnforcement(t *testing.T) {
 	adminClient.WithoutRedirects().PostJSON("/sec-admin/login", map[string]any{
 		"email":    "super@asaka.test",
 		"password": "secret123",
-	}).AssertRedirect("/sec-admin")
+	}).AssertOK().AssertJSON(map[string]any{"redirect": "/sec-admin"})
 
 	// Scoped to Tenant A by default: deleting Tenant B's order must NOT delete it in DB.
 	adminClient.WithoutRedirects().Delete(fmt.Sprintf("/sec-admin/orders/%d", orderB))

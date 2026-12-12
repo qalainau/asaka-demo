@@ -10,10 +10,13 @@ import {
     X,
     XCircle,
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
+import { useDialogFocus } from '@/lib/useDialogFocus';
 import { asakaHeaders } from '@/lib/csrf';
+import { useFormat } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
 
 export type AsakaNotificationAction = {
     label: string;
@@ -37,13 +40,13 @@ export type AsakaNotification = {
 const TONE_STYLES: Record<string, { border: string; iconBg: string; text: string }> = {
     success: {
         border: 'border-emerald-500/30',
-        iconBg: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+        iconBg: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400',
         text: 'text-emerald-700 dark:text-emerald-300',
     },
     warning: {
         border: 'border-amber-500/30',
-        iconBg: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
-        text: 'text-amber-700 dark:text-amber-300',
+        iconBg: 'bg-amber-500/15 text-amber-700 dark:text-amber-400',
+        text: 'text-amber-800 dark:text-amber-300',
     },
     danger: {
         border: 'border-rose-500/30',
@@ -52,7 +55,7 @@ const TONE_STYLES: Record<string, { border: string; iconBg: string; text: string
     },
     info: {
         border: 'border-sky-500/30',
-        iconBg: 'bg-sky-500/15 text-sky-600 dark:text-sky-400',
+        iconBg: 'bg-sky-500/15 text-sky-700 dark:text-sky-400',
         text: 'text-sky-700 dark:text-sky-300',
     },
 };
@@ -77,6 +80,7 @@ export function ToastStack({
     notifications?: AsakaNotification[] | null;
     flash?: string | null;
 }) {
+    const { t, tLabel } = useI18n();
     const [items, setItems] = useState<(AsakaNotification & { _key: string })[]>([]);
 
     useEffect(() => {
@@ -125,9 +129,9 @@ export function ToastStack({
                             <ToneIcon tone={item.tone} />
                         </div>
                         <div className="min-w-0 flex-1">
-                            <p className="text-sm font-semibold text-slate-900 dark:text-white">{item.title}</p>
+                            <p dir="auto" className="text-sm font-semibold text-slate-900 dark:text-white">{tLabel(item.title)}</p>
                             {item.body && (
-                                <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">{item.body}</p>
+                                <p dir="auto" className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">{tLabel(item.body)}</p>
                             )}
                             {item.actions && item.actions.length > 0 && (
                                 <div className="mt-2 flex flex-wrap gap-2">
@@ -139,7 +143,7 @@ export function ToastStack({
                                             rel={act.open_in_new_tab ? 'noreferrer' : undefined}
                                             className={`inline-flex items-center gap-1 text-xs font-medium underline-offset-2 hover:underline ${st.text}`}
                                         >
-                                            {act.label}
+                                            {tLabel(act.label)}
                                             {act.open_in_new_tab && <ExternalLink className="h-3 w-3" />}
                                         </a>
                                     ))}
@@ -147,9 +151,9 @@ export function ToastStack({
                             )}
                         </div>
                         <button
-                            type="button"
+                            aria-label={t('close')} type="button"
                             onClick={() => setItems((prev) => prev.filter((x) => x._key !== item._key))}
-                            className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
+                            className="rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                         >
                             <X className="h-3.5 w-3.5" />
                         </button>
@@ -160,14 +164,48 @@ export function ToastStack({
     );
 }
 
+// The notifications stream is the page's one long-lived connection, so a page that
+// wants to hear about the saves of a record asks that stream for them (?watch=)
+// instead of opening a second one. A browser keeps only a few connections to one
+// host over HTTP/1.1, and a held stream per tab would leave a save without one.
+let watched = '';
+const WATCH_EVENT = 'asaka:watch-record';
+
+export const RECORD_SAVED_EVENT = 'asaka:record-saved';
+
+export type RecordSaved = { resource: string; key: string; version: string; client?: string };
+
+// watchRecord asks for the saves of one record until the returned function is called.
+// Each save arrives as a window event named RECORD_SAVED_EVENT, whose detail is a RecordSaved.
+export function watchRecord(resource: string, key: string | number): () => void {
+    watched = `${resource}/${key}`;
+    window.dispatchEvent(new Event(WATCH_EVENT));
+    return () => {
+        watched = '';
+        window.dispatchEvent(new Event(WATCH_EVENT));
+    };
+}
+
 export function NotificationBell({ prefix }: { prefix: string }) {
+    const { t, tLabel } = useI18n();
+    const fmt = useFormat();
     const [open, setOpen] = useState(false);
+    const dialogTitleId = useId();
+    const dialogRef = useDialogFocus(open, () => setOpen(false));
     const [items, setItems] = useState<AsakaNotification[]>([]);
     const [unread, setUnread] = useState(0);
     const [loading, setLoading] = useState(false);
     const [liveToasts, setLiveToasts] = useState<(AsakaNotification & { _key: string })[]>([]);
     const toastTimersRef = useRef<number[]>([]);
     const seenIdsRef = useRef<Set<number>>(new Set());
+    const [watch, setWatch] = useState(watched);
+
+    useEffect(() => {
+        const sync = () => setWatch(watched);
+        window.addEventListener(WATCH_EVENT, sync);
+        sync();
+        return () => window.removeEventListener(WATCH_EVENT, sync);
+    }, []);
 
     const fetchNotifications = useCallback(async () => {
         setLoading(true);
@@ -198,7 +236,14 @@ export function NotificationBell({ prefix }: { prefix: string }) {
     useEffect(() => {
         if (typeof EventSource === 'undefined') return;
 
-        const es = new EventSource(`${prefix}/notifications/stream`);
+        const es = new EventSource(`${prefix}/notifications/stream${watch ? `?watch=${encodeURIComponent(watch)}` : ''}`);
+        const onRecordSaved = (event: MessageEvent) => {
+            try {
+                window.dispatchEvent(new CustomEvent<RecordSaved>(RECORD_SAVED_EVENT, { detail: JSON.parse(event.data) as RecordSaved }));
+            } catch {
+                // an event that cannot be read says nothing
+            }
+        };
         const onNotification = (event: MessageEvent) => {
             let incoming: AsakaNotification;
             try {
@@ -229,14 +274,16 @@ export function NotificationBell({ prefix }: { prefix: string }) {
         };
 
         es.addEventListener('notification', onNotification as EventListener);
+        es.addEventListener('record-saved', onRecordSaved as EventListener);
 
         return () => {
             es.removeEventListener('notification', onNotification as EventListener);
+            es.removeEventListener('record-saved', onRecordSaved as EventListener);
             es.close();
             toastTimersRef.current.forEach((t) => window.clearTimeout(t));
             toastTimersRef.current = [];
         };
-    }, [prefix]);
+    }, [prefix, watch]);
 
     const markRead = async (id: number) => {
         await fetch(`${prefix}/notifications/${id}/read`, { method: 'POST', headers: asakaHeaders(false) });
@@ -265,11 +312,12 @@ export function NotificationBell({ prefix }: { prefix: string }) {
                     fetchNotifications();
                 }}
                 className="relative inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-                title="Notifications"
+                title={t('bellTitle')}
+                aria-label={`${t('bellTitle')}${unread > 0 ? ` ${unread > 99 ? '99+' : unread}` : ''}`}
             >
                 <Bell className="h-4 w-4" />
                 {unread > 0 && (
-                    <span className="absolute -end-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white">
+                    <span className="absolute -end-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white">
                         {unread > 99 ? '99+' : unread}
                     </span>
                 )}
@@ -283,18 +331,19 @@ export function NotificationBell({ prefix }: { prefix: string }) {
                         onClick={() => setOpen(false)}
                     >
                         <div
+                            ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={dialogTitleId} tabIndex={-1}
                             className="flex h-full w-full max-w-md flex-col bg-white shadow-2xl dark:bg-slate-900"
                             onClick={(e) => e.stopPropagation()}
                         >
                         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
                             <div className="flex items-center gap-2">
-                                <Bell className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />
-                                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                                    Notifications
+                                <Bell className="h-4 w-4 text-cyan-700 dark:text-cyan-400" />
+                                <h3 id={dialogTitleId} className="text-sm font-semibold text-slate-900 dark:text-white">
+                                    {t('bellTitle')}
                                 </h3>
                                 {unread > 0 && (
                                     <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-xs font-semibold text-rose-600 dark:text-rose-400">
-                                        {unread} unread
+                                        {t('bellUnread').replace(':count', String(unread))}
                                     </span>
                                 )}
                             </div>
@@ -303,16 +352,17 @@ export function NotificationBell({ prefix }: { prefix: string }) {
                                     <button
                                         type="button"
                                         onClick={markAllRead}
-                                        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-cyan-600 hover:bg-cyan-50 dark:text-cyan-400 dark:hover:bg-slate-800"
+                                        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-cyan-700 hover:bg-cyan-50 dark:text-cyan-400 dark:hover:bg-slate-800"
                                     >
                                         <CheckCheck className="h-3.5 w-3.5" />
-                                        Mark all read
+                                        {t('bellMarkAllRead')}
                                     </button>
                                 )}
                                 <button
                                     type="button"
                                     onClick={() => setOpen(false)}
-                                    className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
+                                    aria-label={t('bellClose')}
+                                    className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                                 >
                                     <X className="h-4 w-4" />
                                 </button>
@@ -321,12 +371,12 @@ export function NotificationBell({ prefix }: { prefix: string }) {
 
                         <div className="flex-1 overflow-y-auto p-4">
                             {loading && items.length === 0 ? (
-                                <p className="py-10 text-center text-xs text-slate-400">Loading…</p>
+                                <p className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">{t('bellLoading')}</p>
                             ) : items.length === 0 ? (
                                 <div className="py-12 text-center">
                                     <Bell className="mx-auto h-8 w-8 text-slate-300 dark:text-slate-700" />
                                     <p className="mt-2 text-sm font-medium text-slate-500 dark:text-slate-400">
-                                        No notifications yet
+                                        {t('bellEmpty')}
                                     </p>
                                 </div>
                             ) : (
@@ -349,16 +399,19 @@ export function NotificationBell({ prefix }: { prefix: string }) {
                                                     </div>
                                                     <div className="min-w-0 flex-1">
                                                         <div className="flex items-center justify-between gap-2">
-                                                            <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                                                                {n.title}
+                                                            <p dir="auto" className="text-sm font-semibold text-slate-900 dark:text-white">
+                                                                {tLabel(n.title)}
                                                             </p>
-                                                            <span className="shrink-0 text-[11px] text-slate-400">
-                                                                {n.created_at}
+                                                            <span
+                                                                className="shrink-0 text-[11px] text-slate-500 dark:text-slate-400"
+                                                                title={n.created_at ? fmt.dateTime(n.created_at) : undefined}
+                                                            >
+                                                                {n.created_at ? fmt.relative(n.created_at) : ''}
                                                             </span>
                                                         </div>
                                                         {n.body && (
-                                                            <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
-                                                                {n.body}
+                                                            <p dir="auto" className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+                                                                {tLabel(n.body)}
                                                             </p>
                                                         )}
                                                         {n.actions && n.actions.length > 0 && (
@@ -371,7 +424,7 @@ export function NotificationBell({ prefix }: { prefix: string }) {
                                                                         rel={act.open_in_new_tab ? 'noreferrer' : undefined}
                                                                         className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200"
                                                                     >
-                                                                        {act.label}
+                                                                        {tLabel(act.label)}
                                                                     </a>
                                                                 ))}
                                                             </div>
@@ -381,20 +434,20 @@ export function NotificationBell({ prefix }: { prefix: string }) {
                                                                 <button
                                                                     type="button"
                                                                     onClick={() => markRead(n.id!)}
-                                                                    className="inline-flex items-center gap-1 text-[11px] font-medium text-cyan-600 hover:underline dark:text-cyan-400"
+                                                                    className="inline-flex items-center gap-1 text-[11px] font-medium text-cyan-700 hover:underline dark:text-cyan-400"
                                                                 >
                                                                     <Check className="h-3 w-3" />
-                                                                    Mark read
+                                                                    {t('bellMarkRead')}
                                                                 </button>
                                                             )}
                                                             {n.id && (
                                                                 <button
                                                                     type="button"
                                                                     onClick={() => removeItem(n.id!)}
-                                                                    className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 hover:text-rose-500"
+                                                                    className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-rose-500 dark:text-slate-400"
                                                                 >
                                                                     <Trash2 className="h-3 w-3" />
-                                                                    Delete
+                                                                    {t('bellDelete')}
                                                                 </button>
                                                             )}
                                                         </div>
@@ -429,11 +482,11 @@ export function NotificationBell({ prefix }: { prefix: string }) {
                                     </div>
                                     <div className="min-w-0 flex-1">
                                         <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                                            {item.title}
+                                            {tLabel(item.title)}
                                         </p>
                                         {item.body && (
                                             <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
-                                                {item.body}
+                                                {tLabel(item.body)}
                                             </p>
                                         )}
                                         {item.actions && item.actions.length > 0 && (
@@ -446,7 +499,7 @@ export function NotificationBell({ prefix }: { prefix: string }) {
                                                         rel={act.open_in_new_tab ? 'noreferrer' : undefined}
                                                         className={`inline-flex items-center gap-1 text-xs font-medium underline-offset-2 hover:underline ${st.text}`}
                                                     >
-                                                        {act.label}
+                                                        {tLabel(act.label)}
                                                         {act.open_in_new_tab && <ExternalLink className="h-3 w-3" />}
                                                     </a>
                                                 ))}
@@ -454,11 +507,11 @@ export function NotificationBell({ prefix }: { prefix: string }) {
                                         )}
                                     </div>
                                     <button
-                                        type="button"
+                                        aria-label={t('close')} type="button"
                                         onClick={() =>
                                             setLiveToasts((prev) => prev.filter((x) => x._key !== item._key))
                                         }
-                                        className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
+                                        className="rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                                     >
                                         <X className="h-3.5 w-3.5" />
                                     </button>

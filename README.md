@@ -13,7 +13,7 @@
 
 ## What's Inside
 
-This repository is a complete, runnable Laravel Go application that imports `github.com/qalainau/asaka` as a regular Go module (`go.mod`) and demonstrates all Asaka Core features out of the box:
+This repository is a complete, runnable Laravel Go application that imports `github.com/qalainau/asaka` (v0.42.0) as a regular Go module (`go.mod`), installs it as a package (`asaka.Package`) and demonstrates Asaka Core features out of the box. The panel has no login (`WithoutAuth()`) because this is a public demo; a real app needs its own access control.
 
 - **10,000 seeded PostgreSQL rows** (`Orders`, `Customers`, `ActivityLogs`, plus a full 20-field `FormDemos` showcase)
 - **Live Dashboard** with KPI stats & revenue charts
@@ -21,6 +21,7 @@ This repository is a complete, runnable Laravel Go application that imports `git
 - **BelongsTo relations**, inline cell editing, query builder filters, relation manager tabs
 - **`Cmd+K` global search**, EN/JA i18n, dark mode
 - **Real-time SSE notifications**, async CSV import/export, and native Go PDF export (`export.pdf` & `{id}/pdf`)
+- **Form contract checks**: a Go test and a Playwright spec that check the form definitions and run generated form scenarios (nothing is submitted)
 - **Feature tests (PostgreSQL)** and **Playwright E2E smoke tests**
 
 > **Note:** The hosted preview at `demo.asakago.com/admin` also showcases optional commercial Pro views (Sheet, Pivot, Scheduler, Shift, Kanban, SplitView, Flow) which are maintained separately. Everything in Asaka Core is MIT and included here.
@@ -53,7 +54,7 @@ Open `http://127.0.0.1:8000/admin`.
 go run . asaka:doctor
 
 # Re-sync embedded Core React/TypeScript UI stubs from github.com/qalainau/asaka
-go run github.com/qalainau/asaka/cmd/asaka install --force
+go run github.com/qalainau/asaka/cmd/asaka@v0.42.0 install --force
 ```
 
 ## Testing
@@ -68,6 +69,14 @@ npm run types:check && npm run build
 
 # Playwright E2E smoke tests against a running app
 E2E_BASE_URL=http://127.0.0.1:8000 npm run test:e2e
+```
+
+### Form contract checks
+
+```bash
+go test -count=1 -run Contract ./tests/feature          # Go check: definitions, invalid creates, hidden fields
+ASAKA_CONTRACT=1 go run .                               # serve /admin/_contract/manifest.json for the browser spec
+E2E_BASE_URL=http://127.0.0.1:8000 npx playwright test e2e/contract.spec.ts
 ```
 
 ## License

@@ -92,6 +92,7 @@ jobs:
       SESSION_DRIVER: database
       CACHE_STORE: database
       QUEUE_CONNECTION: database
+      ASAKA_CONTRACT: '1'
       E2E_BASE_URL: http://127.0.0.1:8000
     steps:
       - name: Checkout

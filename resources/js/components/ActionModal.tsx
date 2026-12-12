@@ -1,9 +1,11 @@
 import { router } from '@inertiajs/react';
 import { Loader2, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 
 import SchemaRenderer, { type SchemaField, type SchemaNode, type SchemaOption } from '@/components/SchemaRenderer';
+import { useDialogFocus } from '@/lib/useDialogFocus';
 import { asakaHeaders } from '@/lib/csrf';
+import { useI18n } from '@/lib/i18n';
 
 export type ActionDef = {
     name: string;
@@ -20,6 +22,7 @@ export type ActionDef = {
     form?: SchemaNode[];
     url?: string;
     open_in_new_tab?: boolean;
+    on_record_page?: boolean;
 };
 
 function collectFormFields(nodes: SchemaNode[] | undefined, out: SchemaField[] = []): SchemaField[] {
@@ -32,28 +35,37 @@ function collectFormFields(nodes: SchemaNode[] | undefined, out: SchemaField[] =
 }
 
 const TONE_BTN: Record<string, string> = {
-    emerald: 'bg-emerald-600 hover:bg-emerald-700 text-white',
-    sky: 'bg-sky-600 hover:bg-sky-700 text-white',
-    amber: 'bg-amber-600 hover:bg-amber-700 text-white',
+    emerald: 'bg-emerald-700 hover:bg-emerald-800 text-white',
+    sky: 'bg-sky-700 hover:bg-sky-800 text-white',
+    amber: 'bg-amber-700 hover:bg-amber-800 text-white',
     rose: 'bg-rose-600 hover:bg-rose-700 text-white',
-    default: 'bg-cyan-600 hover:bg-cyan-700 text-white',
+    default: 'bg-cyan-700 hover:bg-cyan-800 text-white',
 };
 
 export default function ActionModal({
     action,
     endpoint,
     ids,
+    selection,
+    onSubmitted,
     prefix,
     relationOptions = {},
     onClose,
 }: {
     action: ActionDef | null;
     endpoint: string;
-    ids: number[];
+    ids: (string | number)[];
+    /** A bulk selection ({ selection: { mode, ... } }) sent instead of ids, e.g. "all matching" with the rows left out. */
+    selection?: Record<string, unknown>;
+    /** Called with the request that the server accepted, so the list can send it again without the refused rows. */
+    onSubmitted?: (endpoint: string, body: Record<string, unknown>) => void;
     prefix: string;
     relationOptions?: Record<string, SchemaOption[]>;
     onClose: () => void;
 }) {
+    const { t, tLabel } = useI18n();
+    const titleId = useId();
+    const dialogRef = useDialogFocus(Boolean(action), onClose);
     const [formData, setFormData] = useState<Record<string, unknown>>({});
     const [errors, setErrors] = useState<Record<string, string>>({});
     const [submitting, setSubmitting] = useState(false);
@@ -71,49 +83,68 @@ export default function ActionModal({
     if (!action) return null;
 
     const hasForm = Boolean(action.form && action.form.length > 0);
-    const heading = action.modal_heading || action.label;
-    const description = action.modal_description || action.confirm_message;
-    const submitLabel = action.modal_submit_label || action.label;
+    const heading = tLabel(action.modal_heading || action.label);
+    const rawDescription = action.modal_description || action.confirm_message;
+    const description = rawDescription ? tLabel(rawDescription) : rawDescription;
+    const submitLabel = tLabel(action.modal_submit_label || action.label);
     const btnCls = TONE_BTN[action.tone || 'default'] ?? TONE_BTN.default;
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (submitting) return;
         setSubmitting(true);
         setErrors({});
         try {
+            const payload: Record<string, unknown> = selection ? { ...selection, data: formData } : { ids, data: formData };
+            // The server answers with a redirect; it is not followed, so the flash that carries the result is still there for the reload.
             const res = await fetch(endpoint, {
                 method: 'POST',
                 headers: asakaHeaders(true),
-                body: JSON.stringify({ ids, data: formData }),
+                body: JSON.stringify(payload),
+                redirect: 'manual',
             });
-            if (res.status === 422) {
-                const body = await res.json();
-                setErrors(body.errors ?? {});
-                setSubmitting(false);
+            if (res.status === 422 || res.status === 409) {
+                const body = await res.json().catch(() => ({}));
+                const errs: Record<string, string> = body.errors ?? {};
+                if (body.code === 'bulk_limit') errs._form = t('bulkLimitExceeded', { limit: body.limit ?? 0 });
+                if (body.code === 'list_changed') errs._form = t('bulkListChanged');
+                setErrors(errs);
                 return;
             }
+            if (res.status === 419 || res.headers.get('x-csrf-error') === 'token-mismatch') {
+                setErrors({ _form: t('bulkExpired') });
+                return;
+            }
+            if (res.type !== 'opaqueredirect' && !res.ok) {
+                setErrors({ _form: t('bulkRequestFailedStatus', { status: res.status }) });
+                return;
+            }
+            // Closed only when the server took the request, so a refusal keeps what was typed.
+            onSubmitted?.(endpoint, payload);
             onClose();
             router.reload();
         } catch {
-            setErrors({ _form: 'Request failed. Please try again.' });
+            setErrors({ _form: t('bulkRequestFailed') });
         } finally {
             setSubmitting(false);
         }
     };
 
     const panelBody = (
-        <form onSubmit={handleSubmit} className="flex h-full flex-col">
+        <form data-asaka-form={`action:${action.name}`} onSubmit={handleSubmit} className="flex h-full flex-col">
             <div className="flex items-start justify-between border-b border-slate-200 px-6 py-4 dark:border-slate-800">
                 <div>
-                    <h3 className="text-base font-semibold text-slate-900 dark:text-white">{heading}</h3>
+                    <h3 id={titleId} className="text-base font-semibold text-slate-900 dark:text-white">{heading}</h3>
                     {description && (
                         <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{description}</p>
                     )}
                 </div>
                 <button
                     type="button"
+                    aria-label={t('close')}
+                    data-asaka-action-cancel
                     onClick={onClose}
-                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
+                    className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                 >
                     <X className="h-4 w-4" />
                 </button>
@@ -136,7 +167,7 @@ export default function ActionModal({
                     />
                 ) : (
                     <p className="text-sm text-slate-600 dark:text-slate-300">
-                        {description || `Are you sure you want to run "${action.label}"?`}
+                        {description || t('actionConfirmDefault', { label: tLabel(action.label) })}
                     </p>
                 )}
             </div>
@@ -144,12 +175,14 @@ export default function ActionModal({
             <div className="flex items-center justify-end gap-2.5 border-t border-slate-200 bg-slate-50/70 px-6 py-3.5 dark:border-slate-800 dark:bg-slate-900/70">
                 <button
                     type="button"
+                    data-asaka-action-cancel
                     onClick={onClose}
                     className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                 >
-                    Cancel
+                    {t('cancel')}
                 </button>
                 <button
+                    data-asaka-action-submit
                     type="submit"
                     disabled={submitting}
                     className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold shadow-xs transition disabled:opacity-50 ${btnCls}`}
@@ -164,14 +197,14 @@ export default function ActionModal({
     if (action.slide_over) {
         return (
             <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/50 backdrop-blur-xs">
-                <div className="h-full w-full max-w-xl bg-white shadow-2xl dark:bg-slate-900">{panelBody}</div>
+                <div data-asaka-action-dialog={action.name} ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className="h-full w-full max-w-xl bg-white shadow-2xl dark:bg-slate-900">{panelBody}</div>
             </div>
         );
     }
 
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
-            <div className="max-h-[90vh] w-full max-w-xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+            <div data-asaka-action-dialog={action.name} ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className="max-h-[90vh] w-full max-w-xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
                 {panelBody}
             </div>
         </div>

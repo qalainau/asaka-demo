@@ -1,12 +1,20 @@
 import { Head, Link, router } from '@inertiajs/react';
 import { ArrowLeft, Loader2, Save } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 
 import AdminLayout, { type NavItemDef, type PanelMeta } from '@/components/AdminLayout';
 import type { AsakaNotification } from '@/components/NotificationCenter';
-import SchemaRenderer, { type SchemaField, type SchemaNode, type SchemaOption } from '@/components/SchemaRenderer';
+import SchemaRenderer, {
+    ScreenContext,
+    withoutReadOnly,
+    type SchemaField,
+    type SchemaNode,
+    type SchemaOption,
+} from '@/components/SchemaRenderer';
 import WidgetRenderer, { type WidgetPayload } from '@/components/WidgetRenderer';
 import { asakaHeaders } from '@/lib/csrf';
+import { useI18n } from '@/lib/i18n';
+import { useUnsavedChanges } from '@/lib/unsaved';
 
 type ResourceSchemaProp = {
     slug: string;
@@ -22,6 +30,8 @@ export default function ResourceCreate({
     nav,
     resource,
     relation_options = {},
+    initial_values,
+    replicate_of,
     header_widgets,
     footer_widgets,
     flash,
@@ -31,6 +41,9 @@ export default function ResourceCreate({
     nav: NavItemDef[];
     resource: ResourceSchemaProp;
     relation_options?: Record<string, SchemaOption[]>;
+    // The values of the row that this form copies, and which row it is (Resource.Replicate).
+    initial_values?: Record<string, unknown>;
+    replicate_of?: { key: string | number; label?: string };
     header_widgets?: WidgetPayload[];
     footer_widgets?: WidgetPayload[];
     flash?: string | null;
@@ -41,8 +54,14 @@ export default function ResourceCreate({
         for (const f of resource.fields ?? []) {
             if (f.default !== undefined) init[f.name] = f.default;
         }
-        return init;
+        return { ...init, ...(initial_values ?? {}) };
     });
+    const { t, tLabel } = useI18n();
+    // The baseline of the unsaved warning: the form as it opened. A copy starts
+    // from the row's values, so it is not "changed" until the user changes it.
+    const [initial] = useState(() => JSON.stringify(formData));
+    const dirty = useMemo(() => JSON.stringify(formData) !== initial, [formData, initial]);
+    const leave = useUnsavedChanges(dirty, t('unsavedConfirm'));
     const [dynamicOptions, setDynamicOptions] = useState<Record<string, SchemaOption[]>>(relation_options);
     const [errors, setErrors] = useState<Record<string, string>>({});
     const [saving, setSaving] = useState(false);
@@ -86,7 +105,10 @@ export default function ResourceCreate({
             const res = await fetch(`${panel.prefix}/${resource.slug}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-                body: JSON.stringify(formData),
+                body: JSON.stringify({
+                    ...withoutReadOnly(formData, nodes),
+                    ...(replicate_of ? { _replicate_of: replicate_of.key } : {}),
+                }),
             });
             if (res.status === 422) {
                 const body = await res.json();
@@ -94,6 +116,7 @@ export default function ResourceCreate({
                 setSaving(false);
                 return;
             }
+            leave();
             router.visit(`${panel.prefix}/${resource.slug}`);
         } finally {
             setSaving(false);
@@ -109,7 +132,7 @@ export default function ResourceCreate({
             flash={flash}
             notifications={notifications}
         >
-            <Head title={`Create ${resource.singular_label} — ${panel.title}`} />
+            <Head title={`${t('createRecord', { label: tLabel(resource.singular_label) })} — ${panel.title}`} />
 
             <div className="space-y-6">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -119,43 +142,63 @@ export default function ResourceCreate({
                             className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-cyan-600 dark:text-slate-400"
                         >
                             <ArrowLeft className="h-3.5 w-3.5 rtl:rotate-180" />
-                            Back to {resource.label}
+                            {t('backTo', { label: tLabel(resource.label) })}
                         </Link>
                         <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-                            Create {resource.singular_label}
+                            {t('createRecord', { label: tLabel(resource.singular_label) })}
                         </h1>
                     </div>
                 </div>
 
                 <WidgetRenderer widgets={header_widgets} />
 
-                <form onSubmit={handleSubmit} className="space-y-5">
+                {replicate_of && (
+                    <div
+                        role="status"
+                        className="rounded-xl border border-sky-300 bg-sky-50 px-4 py-3 text-sm text-sky-900 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-200"
+                    >
+                        {t('replicateBanner', { singular: tLabel(resource.singular_label), key: replicate_of.key })}
+                    </div>
+                )}
+
+                <form data-asaka-form="record" onSubmit={handleSubmit} className="space-y-5">
                     <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-                        <SchemaRenderer
-                            nodes={nodes}
-                            formData={formData}
-                            formErrors={errors}
-                            relationOptions={dynamicOptions}
-                            resourceSlug={resource.slug}
-                            uploadEndpoint={`${panel.prefix}/upload`}
-                            onChange={handleFieldChange}
-                        />
+                        {errors._form && (
+                            <div
+                                role="alert"
+                                className="mb-4 rounded-lg border border-rose-500/30 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:bg-rose-950/40 dark:text-rose-300"
+                            >
+                                {errors._form}
+                            </div>
+                        )}
+                        <ScreenContext.Provider value="create">
+                            <SchemaRenderer
+                                nodes={nodes}
+                                formData={formData}
+                                formErrors={errors}
+                                relationOptions={dynamicOptions}
+                                resourceSlug={resource.slug}
+                                uploadEndpoint={`${panel.prefix}/upload`}
+                                onChange={handleFieldChange}
+                            />
+                        </ScreenContext.Provider>
                     </div>
 
                     <div className="flex items-center justify-end gap-3">
                         <Link
                             href={`${panel.prefix}/${resource.slug}`}
+                            onClick={leave}
                             className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                         >
-                            Cancel
+                            {t('cancel')}
                         </Link>
                         <button
                             type="submit"
                             disabled={saving}
-                            className="inline-flex items-center gap-2 rounded-lg bg-cyan-600 px-5 py-2 text-sm font-semibold text-white shadow-xs hover:bg-cyan-700 disabled:opacity-50"
+                            className="inline-flex items-center gap-2 rounded-lg bg-cyan-700 px-5 py-2 text-sm font-semibold text-white shadow-xs hover:bg-cyan-800 disabled:opacity-50"
                         >
                             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-                            Create {resource.singular_label}
+                            {t('createRecord', { label: tLabel(resource.singular_label) })}
                         </button>
                     </div>
                 </form>

@@ -11,6 +11,9 @@ import (
 	"go.laravel.com/inertia"
 	"go.laravel.com/web"
 
+	"github.com/qalainau/asaka/asaka"
+
+	"github.com/qalainau/asaka-demo/admin"
 	"github.com/qalainau/asaka-demo/commands"
 	"github.com/qalainau/asaka-demo/database/migrations"
 	"github.com/qalainau/asaka-demo/database/schema"
@@ -50,6 +53,8 @@ func Options() laravel.Options {
 		Schedule:  commands.Schedule,
 		Listeners: listeners.All,
 		Jobs:      jobs.All,
+
+		Packages: []laravel.Package{asaka.Package(admin.Demo)},
 
 		Services: laravel.BuildServices(services.New),
 	}

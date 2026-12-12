@@ -5,6 +5,7 @@ import { useEffect, useMemo } from 'react';
 import AdminLayout, { type NavItemDef, type PanelMeta } from '@/components/AdminLayout';
 import type { AsakaNotification } from '@/components/NotificationCenter';
 import WidgetRenderer, { type WidgetPayload } from '@/components/WidgetRenderer';
+import { useFormat } from '@/lib/format';
 import { useI18n } from '@/lib/i18n';
 
 type StatCard = {
@@ -57,16 +58,16 @@ type Props = {
 };
 
 const STAT_ACCENT: Record<string, string> = {
-    emerald: 'text-emerald-600 dark:text-emerald-400',
-    amber: 'text-amber-600 dark:text-amber-400',
-    sky: 'text-sky-600 dark:text-sky-400',
+    emerald: 'text-emerald-700 dark:text-emerald-400',
+    amber: 'text-amber-700 dark:text-amber-400',
+    sky: 'text-sky-700 dark:text-sky-400',
     rose: 'text-rose-600 dark:text-rose-400',
     default: 'text-slate-900 dark:text-white',
 };
 
 const BADGE_CLASSES: Record<string, string> = {
     emerald: 'bg-emerald-500/15 text-emerald-700 ring-1 ring-emerald-500/30 dark:text-emerald-300',
-    amber: 'bg-amber-500/15 text-amber-700 ring-1 ring-amber-500/30 dark:text-amber-300',
+    amber: 'bg-amber-500/15 text-amber-800 ring-1 ring-amber-500/30 dark:text-amber-300',
     sky: 'bg-sky-500/15 text-sky-700 ring-1 ring-sky-500/30 dark:text-sky-300',
     indigo: 'bg-indigo-500/15 text-indigo-700 ring-1 ring-indigo-500/30 dark:text-indigo-300',
     rose: 'bg-rose-500/15 text-rose-700 ring-1 ring-rose-500/30 dark:text-rose-300',
@@ -90,10 +91,6 @@ const STATUS_META: Record<string, { label: string; color: string }> = {
     cancelled: { label: 'Cancelled', color: 'rose' },
 };
 
-function formatMoney(value: number): string {
-    return '$' + Number(value ?? 0).toLocaleString('en-US');
-}
-
 export default function Dashboard({
     panelTitle,
     prefix,
@@ -111,6 +108,8 @@ export default function Dashboard({
     gaId,
 }: Props) {
     const { t, tLabel } = useI18n();
+    const fmt = useFormat();
+    const formatMoney = (value: number) => fmt.money(Number(value ?? 0));
     const resolvedPanel: PanelMeta = panel ?? { title: panelTitle, prefix };
 
     useEffect(() => {
@@ -153,6 +152,9 @@ export default function Dashboard({
         [statusBreakdown],
     );
 
+    const topWidgets = useMemo(() => (widgets ?? []).filter((w) => !w.footer), [widgets]);
+    const bottomWidgets = useMemo(() => (widgets ?? []).filter((w) => w.footer), [widgets]);
+
     const maxCustomerRevenue = useMemo(
         () => Math.max(1, ...topCustomers.map((c) => c.revenue)),
         [topCustomers],
@@ -169,7 +171,7 @@ export default function Dashboard({
                     <h1 className="text-lg font-bold tracking-tight sm:text-xl">{t('dashboard')}</h1>
                     <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2.5 py-0.5 font-mono text-xs font-bold text-emerald-700 ring-1 ring-emerald-500/30 dark:text-emerald-300">
                         <Zap className="h-3.5 w-3.5" />
-                        Go + PG: {serverMs.toFixed(1)} ms
+                        <bdi>Go + PG: {serverMs.toFixed(1)} ms</bdi>
                     </span>
                 </div>
             }
@@ -177,7 +179,7 @@ export default function Dashboard({
             <Head title={`${t('dashboard')} — ${panelTitle}`} />
 
             <div className="space-y-6">
-                {widgets && widgets.length > 0 && <WidgetRenderer widgets={widgets} />}
+                {topWidgets.length > 0 && <WidgetRenderer widgets={topWidgets} />}
                         {/* 4 KPI Cards */}
                         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                             {kpis.map((st) => (
@@ -185,16 +187,20 @@ export default function Dashboard({
                                     key={st.label}
                                     className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900"
                                 >
-                                    <div className="text-xs font-semibold text-slate-500">{tLabel(st.label)}</div>
+                                    <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                                        <bdi>{tLabel(st.label)}</bdi>
+                                    </div>
                                     <div
                                         className={`mt-2 text-2xl font-extrabold tracking-tight ${
                                             STAT_ACCENT[st.tone ?? 'default'] ?? STAT_ACCENT.default
                                         }`}
                                     >
-                                        {st.value}
+                                        <bdi>{st.value}</bdi>
                                     </div>
                                     {st.description && (
-                                        <div className="mt-1 text-xs text-slate-400">{tLabel(st.description)}</div>
+                                        <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                                            <bdi>{tLabel(st.description)}</bdi>
+                                        </div>
                                     )}
                                 </div>
                             ))}
@@ -208,10 +214,10 @@ export default function Dashboard({
                                 <div className="flex items-start justify-between gap-2">
                                     <div>
                                         <h2 className="text-sm font-bold tracking-tight">{t('statusBreakdown')}</h2>
-                                        <p className="mt-0.5 text-xs text-slate-500">{t('statusBreakdownSub')}</p>
+                                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{t('statusBreakdownSub')}</p>
                                     </div>
                                     <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-xs font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                                        {totalStatusCount.toLocaleString('en-US')}
+                                        {fmt.number(totalStatusCount)}
                                     </span>
                                 </div>
 
@@ -224,7 +230,7 @@ export default function Dashboard({
                                             <button
                                                 key={item.status}
                                                 type="button"
-                                                title={`${tLabel(item.label)}: ${item.count.toLocaleString('en-US')} (${pct.toFixed(1)}%)`}
+                                                title={`${tLabel(item.label)}: ${fmt.number(item.count)} (${fmt.percent(pct)})`}
                                                 onClick={() =>
                                                     router.visit(
                                                         `${prefix}/orders?filter_status=${encodeURIComponent(item.status)}`,
@@ -263,11 +269,11 @@ export default function Dashboard({
                                                     <span className="font-semibold text-slate-700 dark:text-slate-200">
                                                         {tLabel(item.label)}
                                                     </span>
-                                                    <span className="text-slate-400">({pct.toFixed(1)}%)</span>
+                                                    <span className="text-slate-500 dark:text-slate-400">({fmt.percent(pct)})</span>
                                                 </div>
                                                 <div className="flex items-center gap-4 font-mono tabular-nums">
                                                     <span className="text-slate-500 dark:text-slate-400">
-                                                        {t('ordersCount', { count: item.count.toLocaleString('en-US') })}
+                                                        {t('ordersCount', { count: fmt.number(item.count) })}
                                                     </span>
                                                     <span className="w-24 text-end font-semibold text-slate-800 dark:text-slate-100">
                                                         {formatMoney(item.amount)}
@@ -283,7 +289,7 @@ export default function Dashboard({
                             <div className="flex flex-col rounded-xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
                                 <div>
                                     <h2 className="text-sm font-bold tracking-tight">{t('topCustomers')}</h2>
-                                    <p className="mt-0.5 text-xs text-slate-500">{t('topCustomersSub')}</p>
+                                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{t('topCustomersSub')}</p>
                                 </div>
 
                                 <div className="mt-5 flex-1 space-y-3.5">
@@ -302,14 +308,14 @@ export default function Dashboard({
                                             >
                                                 <div className="mb-1 flex items-center justify-between gap-2 text-xs">
                                                     <div className="flex min-w-0 items-center gap-2">
-                                                        <span className="w-4 font-mono text-[11px] font-semibold text-slate-400">
+                                                        <span className="w-4 font-mono text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                                                             {idx + 1}.
                                                         </span>
-                                                        <span className="truncate font-semibold text-slate-700 group-hover:text-cyan-600 dark:text-slate-200 dark:group-hover:text-cyan-400">
+                                                        <span className="truncate font-semibold text-slate-700 group-hover:text-cyan-800 dark:text-slate-200 dark:group-hover:text-cyan-400">
                                                             {cust.company_name}
                                                         </span>
-                                                        <span className="shrink-0 text-[11px] text-slate-400">
-                                                            ({t('ordersCount', { count: cust.order_count })})
+                                                        <span className="shrink-0 text-[11px] text-slate-500 dark:text-slate-400">
+                                                            ({t('ordersCount', { count: fmt.number(cust.order_count) })})
                                                         </span>
                                                     </div>
                                                     <span className="shrink-0 font-mono font-semibold text-slate-800 tabular-nums dark:text-slate-100">
@@ -336,11 +342,11 @@ export default function Dashboard({
                             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
                                 <div>
                                     <h2 className="text-sm font-bold tracking-tight">{t('recentOrders')}</h2>
-                                    <p className="mt-0.5 text-xs text-slate-500">{t('recentOrdersSub')}</p>
+                                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{t('recentOrdersSub')}</p>
                                 </div>
                                 <Link
                                     href={`${prefix}/orders`}
-                                    className="inline-flex items-center gap-1 text-xs font-semibold text-cyan-600 hover:text-cyan-500 dark:text-cyan-400"
+                                    className="inline-flex items-center gap-1 text-xs font-semibold text-cyan-700 hover:text-cyan-800 dark:text-cyan-400 dark:hover:text-cyan-300"
                                 >
                                     {t('viewAllOrders')}
                                     <ArrowRight className="h-3.5 w-3.5 rtl:rotate-180" />
@@ -350,7 +356,7 @@ export default function Dashboard({
                             <div className="overflow-x-auto">
                                 <table className="w-full border-collapse text-start text-sm">
                                     <thead>
-                                        <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-semibold text-slate-500 uppercase dark:border-slate-800 dark:bg-slate-800/50">
+                                        <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase dark:border-slate-800 dark:bg-slate-800/50">
                                             <th className="px-5 py-3">{tLabel('Order #')}</th>
                                             <th className="px-5 py-3">{tLabel('Customer')}</th>
                                             <th className="px-5 py-3">{tLabel('Line Item')}</th>
@@ -362,7 +368,7 @@ export default function Dashboard({
                                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                                         {recentOrders.length === 0 ? (
                                             <tr>
-                                                <td colSpan={6} className="px-5 py-10 text-center text-slate-400">
+                                                <td colSpan={6} className="px-5 py-10 text-center text-slate-500 dark:text-slate-400">
                                                     {t('noMatchingRecords')}
                                                 </td>
                                             </tr>
@@ -375,12 +381,19 @@ export default function Dashboard({
                                                 return (
                                                     <tr
                                                         key={order.id}
+                                                        role="row" tabIndex={0}
+                                                        onKeyDown={(e) => {
+                                                            if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                                                                e.preventDefault();
+                                                                router.visit(`${prefix}/orders?search=${encodeURIComponent(order.order_number)}`);
+                                                            }
+                                                        }}
                                                         onClick={() =>
                                                             router.visit(
                                                                 `${prefix}/orders?search=${encodeURIComponent(order.order_number)}`,
                                                             )
                                                         }
-                                                        className="cursor-pointer transition hover:bg-cyan-50/50 dark:hover:bg-slate-800/60"
+                                                        className="focus-visible:ring-2 focus-visible:ring-cyan-500 cursor-pointer transition hover:bg-cyan-50/50 dark:hover:bg-slate-800/60"
                                                     >
                                                         <td className="whitespace-nowrap px-5 py-3 font-mono text-xs font-medium text-slate-800 dark:text-slate-200">
                                                             {order.order_number}
@@ -404,7 +417,7 @@ export default function Dashboard({
                                                             {formatMoney(order.amount)}
                                                         </td>
                                                         <td className="whitespace-nowrap px-5 py-3 font-mono text-xs text-slate-600 dark:text-slate-300">
-                                                            {order.due_date}
+                                                            {fmt.date(order.due_date)}
                                                         </td>
                                                     </tr>
                                                 );
@@ -415,6 +428,8 @@ export default function Dashboard({
                             </div>
                         </div>
                         )}
+
+                {bottomWidgets.length > 0 && <WidgetRenderer widgets={bottomWidgets} />}
             </div>
         </AdminLayout>
     );

@@ -1,3 +1,4 @@
+import AssistantChat from '@/components/AssistantChat';
 import { Link, router } from '@inertiajs/react';
 import {
     Activity,
@@ -29,9 +30,12 @@ import {
 } from 'lucide-react';
 import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 
+import { useAccountSubmit } from '@/pages/Admin/Auth/AccountForm';
+
 import GlobalSearchModal from '@/components/GlobalSearchModal';
 import { type AsakaNotification, NotificationBell, ToastStack } from '@/components/NotificationCenter';
 import { isRTLLocale, registerPanelI18n, useI18n } from '@/lib/i18n';
+import { useDialogFocus, usePopoverFocus } from '@/lib/useDialogFocus';
 import { asakaHeaders } from '@/lib/csrf';
 
 export type NavItemDef = {
@@ -60,10 +64,11 @@ export type PanelMeta = {
     top_navigation?: boolean;
     collapsible_nav_groups?: boolean;
     auth_enabled?: boolean;
+    logout_url?: string;
     profile_enabled?: boolean;
     clusters?: { slug: string; label: string; icon?: string; description?: string; group?: string }[];
     sibling_panels?: { id: string; title: string; prefix: string; color?: string }[];
-    user?: { id: number; name: string; email: string; role?: string } | null;
+    user?: { id: number | string; name: string; email: string; role?: string } | null;
     tenancy?: {
         label: string;
         current_id: string;
@@ -74,9 +79,9 @@ export type PanelMeta = {
 
 const PRIMARY_ACCENT: Record<string, { bg: string; active: string; badge: string }> = {
     cyan: {
-        bg: 'bg-cyan-600',
+        bg: 'bg-cyan-700',
         active: 'bg-cyan-500/12 text-cyan-700 dark:text-cyan-300',
-        badge: 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300',
+        badge: 'bg-cyan-500/15 text-cyan-800 dark:text-cyan-300',
     },
     indigo: {
         bg: 'bg-indigo-600',
@@ -84,14 +89,14 @@ const PRIMARY_ACCENT: Record<string, { bg: string; active: string; badge: string
         badge: 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300',
     },
     emerald: {
-        bg: 'bg-emerald-600',
+        bg: 'bg-emerald-700',
         active: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300',
         badge: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
     },
     amber: {
-        bg: 'bg-amber-600',
-        active: 'bg-amber-500/12 text-amber-700 dark:text-amber-300',
-        badge: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
+        bg: 'bg-amber-700',
+        active: 'bg-amber-500/12 text-amber-800 dark:text-amber-300',
+        badge: 'bg-amber-500/15 text-amber-800 dark:text-amber-300',
     },
     rose: {
         bg: 'bg-rose-600',
@@ -141,13 +146,13 @@ function NavIcon({ name }: { name?: string }) {
 }
 
 const THEME_COLOR_SWATCHES: { key: string; label: string; dot: string }[] = [
-    { key: 'cyan', label: 'Cyan', dot: 'bg-cyan-500' },
-    { key: 'indigo', label: 'Indigo', dot: 'bg-indigo-500' },
-    { key: 'emerald', label: 'Emerald', dot: 'bg-emerald-500' },
-    { key: 'amber', label: 'Amber', dot: 'bg-amber-500' },
-    { key: 'rose', label: 'Rose', dot: 'bg-rose-500' },
-    { key: 'violet', label: 'Violet', dot: 'bg-violet-500' },
-    { key: 'slate', label: 'Slate', dot: 'bg-slate-700' },
+    { key: 'cyan', label: 'colorCyan', dot: 'bg-cyan-500' },
+    { key: 'indigo', label: 'colorIndigo', dot: 'bg-indigo-500' },
+    { key: 'emerald', label: 'colorEmerald', dot: 'bg-emerald-500' },
+    { key: 'amber', label: 'colorAmber', dot: 'bg-amber-500' },
+    { key: 'rose', label: 'colorRose', dot: 'bg-rose-500' },
+    { key: 'violet', label: 'colorViolet', dot: 'bg-violet-500' },
+    { key: 'slate', label: 'colorSlate', dot: 'bg-slate-700' },
 ];
 
 export type AdminLayoutProps = {
@@ -185,29 +190,30 @@ export default function AdminLayout({
     const [themeMenuOpen, setThemeMenuOpen] = useState(false);
     const themeMenuRef = useRef<HTMLDivElement>(null);
     const [searchOpen, setSearchOpen] = useState(false);
+    const [shortcutsOpen, setShortcutsOpen] = useState(false);
     const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
     const [sidebarOpen, setSidebarOpen] = useState(true);
     const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
     const [newTenantOpen, setNewTenantOpen] = useState(false);
     const [newTenantName, setNewTenantName] = useState('');
+    const shortcutsRef = useDialogFocus(shortcutsOpen, () => setShortcutsOpen(false));
+    const mobileRef = useDialogFocus(mobileMenuOpen, () => setMobileMenuOpen(false));
+    const tenantDialogRef = useDialogFocus<HTMLFormElement>(newTenantOpen, () => setNewTenantOpen(false));
+    const themeFocusRef = usePopoverFocus(themeMenuOpen, () => setThemeMenuOpen(false));
+    const tenantCreate = useAccountSubmit(`${panel.prefix}/tenant/create`);
+    const [tenantError, setTenantError] = useState('');
 
     const accent = PRIMARY_ACCENT[primaryColor] ?? PRIMARY_ACCENT.cyan;
 
     useEffect(() => {
         registerPanelI18n({
+            prefix: panel.prefix,
             locale: panel.locale,
             available_locales: panel.available_locales,
             translations: panel.translations,
             label_translations: panel.label_translations,
         });
-    }, [panel.locale, panel.available_locales, panel.translations, panel.label_translations]);
-
-    useEffect(() => {
-        if (isRTLLocale(lang)) {
-            setDir('rtl');
-            document.documentElement.dir = 'rtl';
-        }
-    }, [lang]);
+    }, [panel.prefix, panel.locale, panel.available_locales, panel.translations, panel.label_translations]);
 
     useEffect(() => {
         const stored = window.localStorage.getItem('asaka_theme');
@@ -219,22 +225,6 @@ export default function AdminLayout({
         if (storedSidebar === 'closed') {
             setSidebarOpen(false);
         }
-        const params = new URLSearchParams(window.location.search);
-        const queryDir = params.get('dir');
-        const storedDir = window.localStorage.getItem('asaka_dir');
-        const resolvedDir: 'ltr' | 'rtl' =
-            queryDir === 'rtl' || queryDir === 'ltr'
-                ? queryDir
-                : storedDir === 'rtl' || storedDir === 'ltr'
-                  ? storedDir
-                  : panel.dir === 'rtl'
-                    ? 'rtl'
-                    : 'ltr';
-        if (queryDir === 'rtl' || queryDir === 'ltr') {
-            window.localStorage.setItem('asaka_dir', queryDir);
-        }
-        setDir(resolvedDir);
-        document.documentElement.dir = resolvedDir;
         const storedColor = window.localStorage.getItem('asaka_primary_color');
         if (storedColor && PRIMARY_ACCENT[storedColor]) {
             setPrimaryColor(storedColor);
@@ -247,7 +237,28 @@ export default function AdminLayout({
         } else {
             setTopNav(Boolean(panel.top_navigation));
         }
-    }, [panel.dir, panel.primary_color, panel.top_navigation]);
+    }, [panel.primary_color, panel.top_navigation]);
+
+    useEffect(() => {
+        const params = new URLSearchParams(window.location.search);
+        const queryDir = params.get('dir');
+        const storedDir = window.localStorage.getItem('asaka_dir');
+        const resolvedDir: 'ltr' | 'rtl' =
+            queryDir === 'rtl' || queryDir === 'ltr'
+                ? queryDir
+                : storedDir === 'rtl' || storedDir === 'ltr'
+                  ? storedDir
+                  : isRTLLocale(lang)
+                    ? 'rtl'
+                    : panel.dir === 'rtl'
+                      ? 'rtl'
+                      : 'ltr';
+        if (queryDir === 'rtl' || queryDir === 'ltr') {
+            window.localStorage.setItem('asaka_dir', queryDir);
+        }
+        setDir(resolvedDir);
+        document.documentElement.dir = resolvedDir;
+    }, [lang, panel.dir]);
 
     useEffect(() => {
         if (!themeMenuOpen) return;
@@ -256,14 +267,9 @@ export default function AdminLayout({
                 setThemeMenuOpen(false);
             }
         };
-        const onEsc = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') setThemeMenuOpen(false);
-        };
         document.addEventListener('mousedown', onClickOutside);
-        window.addEventListener('keydown', onEsc);
         return () => {
             document.removeEventListener('mousedown', onClickOutside);
-            window.removeEventListener('keydown', onEsc);
         };
     }, [themeMenuOpen]);
 
@@ -272,11 +278,32 @@ export default function AdminLayout({
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
                 e.preventDefault();
                 setSearchOpen(true);
+                return;
+            }
+            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+                const forms = Array.from(document.querySelectorAll('form')).filter(
+                    (f) => f.offsetParent !== null,
+                );
+                const targetForm = forms[forms.length - 1];
+                if (targetForm) {
+                    e.preventDefault();
+                    targetForm.requestSubmit();
+                }
+                return;
+            }
+            if (e.key === '?' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+                const el = document.activeElement as HTMLElement | null;
+                const tag = el?.tagName?.toUpperCase();
+                if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) {
+                    return;
+                }
+                e.preventDefault();
+                setShortcutsOpen((prev) => !prev);
             }
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
-    }, []);
+    }, [shortcutsOpen]);
 
     const toggleDark = () => {
         const next = !dark;
@@ -290,6 +317,11 @@ export default function AdminLayout({
         setDir(next);
         document.documentElement.dir = next;
         window.localStorage.setItem('asaka_dir', next);
+    };
+
+    const handleToggleLang = () => {
+        window.localStorage.removeItem('asaka_dir');
+        toggleLang();
     };
 
     const selectPrimaryColor = (color: string) => {
@@ -308,7 +340,7 @@ export default function AdminLayout({
         window.localStorage.removeItem('asaka_dir');
         setPrimaryColor(panel.primary_color || 'cyan');
         setTopNav(Boolean(panel.top_navigation));
-        const defaultDir: 'ltr' | 'rtl' = panel.dir === 'rtl' ? 'rtl' : 'ltr';
+        const defaultDir: 'ltr' | 'rtl' = isRTLLocale(lang) ? 'rtl' : panel.dir === 'rtl' ? 'rtl' : 'ltr';
         setDir(defaultDir);
         document.documentElement.dir = defaultDir;
     };
@@ -346,26 +378,32 @@ export default function AdminLayout({
     const itemHref = (item: NavItemDef) =>
         item.kind === 'page' ? `${panel.prefix}/pages/${item.slug}` : `${panel.prefix}/${item.slug}`;
 
+    const logout = async () => {
+        if (!panel.logout_url) return;
+        if (!panel.auth_enabled) { router.post(panel.logout_url); return; }
+        try {
+            const res = await fetch(panel.logout_url, { method: 'POST', headers: asakaHeaders(true) });
+            if (!res.ok) { setTenantError(t('accountRequestFailed')); return; }
+            const data = await res.json();
+            window.location.assign(data.redirect ?? `${panel.prefix}/login`);
+        } catch { setTenantError(t('accountRequestFailed')); }
+    };
+
     const switchTenant = async (tenantId: string) => {
-        await fetch(`${panel.prefix}/tenant/switch`, {
-            method: 'POST',
-            headers: asakaHeaders(true),
-            body: JSON.stringify({ tenant_id: tenantId }),
-        });
-        router.reload();
+        setTenantError('');
+        try {
+            const res = await fetch(`${panel.prefix}/tenant/switch`, {
+                method: 'POST', headers: asakaHeaders(true), body: JSON.stringify({ tenant_id: tenantId }),
+            });
+            if (!res.ok) { setTenantError(t('accountRequestFailed')); return; }
+            const data = await res.json();
+            router.visit(data.redirect ?? panel.prefix);
+        } catch { setTenantError(t('accountRequestFailed')); }
     };
 
     const createTenant = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!newTenantName.trim()) return;
-        await fetch(`${panel.prefix}/tenant/create`, {
-            method: 'POST',
-            headers: asakaHeaders(true),
-            body: JSON.stringify({ name: newTenantName.trim() }),
-        });
-        setNewTenantName('');
-        setNewTenantOpen(false);
-        router.reload();
+        await tenantCreate.submit({ name: newTenantName.trim() }, panel.prefix, t('accountRequestFailed'));
     };
 
     const renderNavList = () => (
@@ -390,13 +428,14 @@ export default function AdminLayout({
                     <div key={group}>
                         <button
                             type="button"
+                            aria-expanded={panel.collapsible_nav_groups !== false ? !isCollapsed : undefined}
                             onClick={() =>
                                 panel.collapsible_nav_groups !== false &&
                                 setCollapsedGroups((prev) => ({ ...prev, [group]: !prev[group] }))
                             }
-                            className="mb-1 flex w-full items-center justify-between px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                            className="mb-1 flex w-full items-center justify-between px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
                         >
-                            <span>{tLabel(group)}</span>
+                            <span dir="auto" className="truncate">{tLabel(group)}</span>
                             {panel.collapsible_nav_groups !== false &&
                                 (isCollapsed ? <ChevronRight className="h-3 w-3 rtl:rotate-180" /> : <ChevronDown className="h-3 w-3" />)}
                         </button>
@@ -404,7 +443,7 @@ export default function AdminLayout({
                             <div className="space-y-0.5">
                                 {items.map((item) => {
                                     const active = activeSlug === item.slug;
-                                    const badgeText = item.badge || (item.kind !== 'page' && item.count !== undefined ? String(item.count) : '');
+                                    const badgeText = item.badge || ((!item.kind || item.kind === 'resource') && item.count !== undefined ? String(item.count) : '');
                                     return (
                                         <Link
                                             key={`${item.kind || 'res'}-${item.slug}`}
@@ -417,7 +456,7 @@ export default function AdminLayout({
                                         >
                                             <span className="flex min-w-0 items-center gap-2.5">
                                                 <NavIcon name={item.icon} />
-                                                <span className="truncate">{tLabel(item.label)}</span>
+                                                <span dir="auto" className="truncate">{tLabel(item.label)}</span>
                                             </span>
                                             {badgeText && (
                                                 <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${accent.badge}`}>
@@ -438,12 +477,14 @@ export default function AdminLayout({
     const renderTenancySwitcher = () =>
         panel.tenancy && panel.tenancy.tenants ? (
             <div className="border-b border-slate-200 px-3 py-2.5 dark:border-slate-800">
-                <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                    {panel.tenancy.label}
+                <label htmlFor="asaka-tenant-select" className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    {tLabel(panel.tenancy.label)}
                 </label>
                 <div className="flex items-center gap-1.5">
                     <select
+                        id="asaka-tenant-select"
                         value={panel.tenancy.current_id}
+                        aria-label={tLabel(panel.tenancy.label)}
                         onChange={(e) => switchTenant(e.target.value)}
                         className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                     >
@@ -457,8 +498,8 @@ export default function AdminLayout({
                         <button
                             type="button"
                             onClick={() => setNewTenantOpen(true)}
-                            className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
-                            title={`New ${panel.tenancy.label}`}
+                            className="rounded-lg border border-slate-200 p-1.5 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                            title={t('newRecord', { label: tLabel(panel.tenancy.label) })}
                         >
                             <Plus className="h-3.5 w-3.5" />
                         </button>
@@ -478,7 +519,7 @@ export default function AdminLayout({
                             href={sp.prefix}
                             className="rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                         >
-                            {sp.title}
+                            {tLabel(sp.title)}
                         </a>
                     ))}
                 </div>
@@ -493,29 +534,42 @@ export default function AdminLayout({
                             {panel.user.name.slice(0, 1).toUpperCase()}
                         </div>
                         <div className="min-w-0">
-                            <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                            <p dir="auto" className="truncate text-xs font-semibold text-slate-900 dark:text-white">
                                 {panel.user.name}
                             </p>
-                            <p className="truncate text-[10px] text-slate-500">{panel.user.email}</p>
+                            <p dir="ltr" className="truncate text-[10px] text-slate-500 dark:text-slate-400">{panel.user.email}</p>
                         </div>
                     </Link>
-                    <button
+                    {panel.logout_url && <button
                         type="button"
-                        onClick={() => router.post(`${panel.prefix}/logout`)}
-                        className="rounded p-1.5 text-slate-400 hover:bg-slate-200 hover:text-rose-600 dark:hover:bg-slate-700"
-                        title="Sign out"
+                        onClick={() => { void logout(); }}
+                        className="rounded p-1.5 text-slate-500 dark:text-slate-400 hover:bg-slate-200 hover:text-rose-600 dark:hover:bg-slate-700"
+                        title={t('signOut')}
                     >
                         <LogOut className="h-3.5 w-3.5" />
-                    </button>
+                    </button>}
                 </div>
             ) : (
                 !sidebarFooterExtra && (
-                    <div className="px-1 text-xs text-slate-500">
+                    <div className="px-1 text-xs text-slate-500 dark:text-slate-400">
                         <div className="font-semibold text-slate-700 dark:text-slate-300">{t('asakaAdminPanel')}</div>
-                        <div className="mt-0.5">{t('builtInAsaka')}</div>
+                        <div className="mt-0.5 flex items-center justify-between gap-2">
+                            <span>{t('builtInAsaka')}</span>
+                            <button
+                                type="button"
+                                onClick={() => setShortcutsOpen(true)}
+                                title={t('shortcutsTitle')}
+                                className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-slate-500 transition hover:border-slate-300 hover:text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                            >
+                                ?
+                            </button>
+                        </div>
                     </div>
                 )
             )}
+            {!panel.user && panel.logout_url && <button type="button" onClick={() => { void logout(); }} className="mt-2 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 hover:text-rose-600">
+                <LogOut className="h-3.5 w-3.5" />{t('signOut')}
+            </button>}
         </div>
     );
 
@@ -530,6 +584,50 @@ export default function AdminLayout({
                 t={t}
                 tLabel={tLabel}
             />
+            {shortcutsOpen && (
+                <div
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+                    onClick={() => setShortcutsOpen(false)}
+                >
+                    <div
+                        ref={shortcutsRef} role="dialog" aria-modal="true" aria-labelledby="asaka-shortcuts-title" tabIndex={-1}
+                        className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div className="mb-3 flex items-center justify-between">
+                            <h3 id="asaka-shortcuts-title" className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                                {t('shortcutsHeading')}
+                            </h3>
+                            <button
+                                type="button"
+                                onClick={() => setShortcutsOpen(false)}
+                                className="rounded-lg p-1 text-slate-500 dark:text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                                aria-label={t('shortcutsClose')}
+                            >
+                                <X className="h-4 w-4" />
+                            </button>
+                        </div>
+                        <div className="space-y-2 text-xs">
+                            {[
+                                { keys: '⌘K / Ctrl+K', desc: t('shortcutSearch') },
+                                { keys: '⌘S / Ctrl+S', desc: t('shortcutSave') },
+                                { keys: '?', desc: t('shortcutHelp') },
+                                { keys: 'Esc', desc: t('shortcutClose') },
+                            ].map((row) => (
+                                <div
+                                    key={row.keys}
+                                    className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 dark:bg-slate-800/70"
+                                >
+                                    <span className="text-slate-600 dark:text-slate-300">{row.desc}</span>
+                                    <kbd className="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700 shadow-2xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
+                                        {row.keys}
+                                    </kbd>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                </div>
+            )}
 
             <div className="flex min-h-screen">
                 {!topNav && (
@@ -546,7 +644,7 @@ export default function AdminLayout({
                                     {panel.title.slice(0, 1).toUpperCase()}
                                 </span>
                             )}
-                            <Link href={panel.prefix} className="truncate text-sm font-bold tracking-tight">
+                            <Link href={panel.prefix} dir="auto" className="truncate text-sm font-bold tracking-tight">
                                 {panel.title}
                             </Link>
                         </div>
@@ -560,10 +658,10 @@ export default function AdminLayout({
                 {mobileMenuOpen && (
                     <div className="fixed inset-0 z-40 flex lg:hidden">
                         <div className="fixed inset-0 bg-slate-950/50" onClick={() => setMobileMenuOpen(false)} />
-                        <div className="relative flex w-64 flex-col bg-white shadow-xl dark:bg-slate-900">
+                        <div ref={mobileRef} role="dialog" aria-modal="true" aria-labelledby="asaka-mobile-title" tabIndex={-1} className="relative flex w-64 flex-col bg-white shadow-xl dark:bg-slate-900">
                             <div className="flex h-14 items-center justify-between border-b border-slate-200 px-4 dark:border-slate-800">
-                                <span className="truncate text-sm font-bold">{panel.title}</span>
-                                <button type="button" onClick={() => setMobileMenuOpen(false)}>
+                                <span id="asaka-mobile-title" className="truncate text-sm font-bold">{panel.title}</span>
+                                <button type="button" aria-label={t('close')} onClick={() => setMobileMenuOpen(false)}>
                                     <X className="h-4 w-4" />
                                 </button>
                             </div>
@@ -582,9 +680,9 @@ export default function AdminLayout({
                                     <button
                                         type="button"
                                         onClick={() => setMobileMenuOpen(true)}
-                                        className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 lg:hidden dark:hover:bg-slate-800"
-                                        title="Open navigation"
-                                        aria-label="Open navigation"
+                                        className="rounded-lg p-1.5 text-slate-500 dark:text-slate-400 hover:bg-slate-100 lg:hidden dark:hover:bg-slate-800"
+                                        title={t('openNavigation')}
+                                        aria-label={t('openNavigation')}
                                     >
                                         <Menu className="h-5 w-5" />
                                     </button>
@@ -592,8 +690,8 @@ export default function AdminLayout({
                                         type="button"
                                         onClick={toggleSidebar}
                                         className="hidden rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 lg:inline-flex dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-                                        title={sidebarOpen ? 'Collapse sidebar' : 'Expand sidebar'}
-                                        aria-label={sidebarOpen ? 'Collapse sidebar' : 'Expand sidebar'}
+                                        title={sidebarOpen ? t('collapseSidebar') : t('expandSidebar')}
+                                        aria-label={sidebarOpen ? t('collapseSidebar') : t('expandSidebar')}
                                     >
                                         {sidebarOpen ? (
                                             <PanelLeftClose className="h-4 w-4 rtl:rotate-180" />
@@ -632,24 +730,24 @@ export default function AdminLayout({
                             <button
                                 type="button"
                                 onClick={() => setSearchOpen(true)}
-                                className="inline-flex h-8 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-500 transition hover:border-slate-300 hover:bg-white hover:text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                                className="inline-flex h-8 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-500 transition hover:border-slate-300 hover:bg-white hover:text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-slate-200"
                             >
                                 <Search className="h-3.5 w-3.5" />
                                 <span className="hidden sm:inline">{t('searchTrigger')}</span>
-                                <kbd className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-400 shadow-2xs dark:bg-slate-900">
+                                <kbd className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-500 dark:text-slate-400 shadow-2xs dark:bg-slate-900">
                                     ⌘K
                                 </kbd>
                             </button>
                             <button
                                 type="button"
-                                onClick={toggleLang}
-                                title={`Switch language (${availableLocales.map((l) => l.toUpperCase()).join(' / ')})`}
+                                onClick={handleToggleLang}
+                                title={t('switchLanguage', { locales: availableLocales.map((l) => l.toUpperCase()).join(' / ') })}
                                 className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 font-mono text-xs font-semibold text-slate-600 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
                             >
                                 {availableLocales.map((loc, idx) => (
                                     <Fragment key={loc}>
                                         {idx > 0 && <span className="opacity-30">/</span>}
-                                        <span className={lang === loc ? 'text-cyan-600 dark:text-cyan-400' : 'opacity-45'}>
+                                        <span className={lang === loc ? 'text-cyan-700 dark:text-cyan-400' : 'text-slate-500 dark:text-slate-400'}>
                                             {loc.toUpperCase()}
                                         </span>
                                     </Fragment>
@@ -658,15 +756,15 @@ export default function AdminLayout({
                             <button
                                 type="button"
                                 onClick={toggleDir}
-                                title="Switch layout direction (LTR / RTL)"
-                                aria-label="Switch layout direction (LTR / RTL)"
+                                title={t('switchDirection')}
+                                aria-label={t('switchDirection')}
                                 className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 font-mono text-xs font-semibold text-slate-600 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
                             >
-                                <span className={dir === 'ltr' ? 'text-cyan-600 dark:text-cyan-400' : 'opacity-45'}>
+                                <span className={dir === 'ltr' ? 'text-cyan-700 dark:text-cyan-400' : 'text-slate-500 dark:text-slate-400'}>
                                     LTR
                                 </span>
                                 <span className="opacity-30">/</span>
-                                <span className={dir === 'rtl' ? 'text-cyan-600 dark:text-cyan-400' : 'opacity-45'}>
+                                <span className={dir === 'rtl' ? 'text-cyan-700 dark:text-cyan-400' : 'text-slate-500 dark:text-slate-400'}>
                                     RTL
                                 </span>
                             </button>
@@ -675,39 +773,39 @@ export default function AdminLayout({
                                 <button
                                     type="button"
                                     onClick={() => setThemeMenuOpen((o) => !o)}
-                                    title="Customize theme (Color, Layout, Dark/Light)"
-                                    aria-label="Customize theme"
+                                    title={t('customizeThemeTitle')}
+                                    aria-label={t('customizeTheme')}
                                     className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                                 >
                                     <Palette className="h-4 w-4" />
                                 </button>
                                 {themeMenuOpen && (
-                                    <div className="absolute end-0 top-10 z-50 w-72 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+                                    <div ref={themeFocusRef} className="absolute end-0 top-10 z-50 w-72 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
                                         <div className="mb-3 flex items-center justify-between">
                                             <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                                                Theme Customizer
+                                                {t('themeCustomizer')}
                                             </span>
                                             <button
                                                 type="button"
                                                 onClick={resetThemePrefs}
-                                                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800"
+                                                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
                                             >
-                                                <RotateCcw className="h-3 w-3" /> Reset
+                                                <RotateCcw className="h-3 w-3" /> {t('reset')}
                                             </button>
                                         </div>
 
                                         <div className="space-y-3">
                                             <div>
                                                 <div className="mb-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                                                    Primary Color
+                                                    {t('primaryColor')}
                                                 </div>
                                                 <div className="flex items-center gap-2">
                                                     {THEME_COLOR_SWATCHES.map((sw) => (
                                                         <button
                                                             key={sw.key}
                                                             type="button"
-                                                            title={sw.label}
-                                                            aria-label={`Primary color ${sw.label}`}
+                                                            title={t(sw.label)}
+                                                            aria-label={t('primaryColorNamed', { color: t(sw.label) })}
                                                             onClick={() => selectPrimaryColor(sw.key)}
                                                             className={`h-6 w-6 rounded-full ${sw.dot} transition hover:scale-110 ${
                                                                 primaryColor === sw.key
@@ -721,7 +819,7 @@ export default function AdminLayout({
 
                                             <div>
                                                 <div className="mb-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                                                    Navigation Layout
+                                                    {t('navigationLayout')}
                                                 </div>
                                                 <div className="grid grid-cols-2 gap-1.5">
                                                     <button
@@ -733,7 +831,7 @@ export default function AdminLayout({
                                                                 : 'border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
                                                         }`}
                                                     >
-                                                        Sidebar
+                                                        {t('layoutSidebar')}
                                                     </button>
                                                     <button
                                                         type="button"
@@ -744,7 +842,7 @@ export default function AdminLayout({
                                                                 : 'border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
                                                         }`}
                                                     >
-                                                        Top Nav
+                                                        {t('layoutTopNav')}
                                                     </button>
                                                 </div>
                                             </div>
@@ -756,14 +854,14 @@ export default function AdminLayout({
                                                     className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                                                 >
                                                     {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-                                                    {dark ? 'Light' : 'Dark'}
+                                                    {dark ? t('themeLight') : t('themeDark')}
                                                 </button>
                                                 <button
                                                     type="button"
                                                     onClick={toggleDir}
                                                     className="inline-flex items-center justify-center rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                                                 >
-                                                    Dir: {dir.toUpperCase()}
+                                                    {t('dirLabel', { dir: dir.toUpperCase() })}
                                                 </button>
                                             </div>
 
@@ -786,12 +884,16 @@ export default function AdminLayout({
                                 <Link
                                     href={`${panel.prefix}/profile`}
                                     className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                                    title="Profile"
+                                    title={t('profile')}
                                 >
                                     <User className="h-4 w-4" />
                                 </Link>
                             )}
-                            {headerRight}
+                            {headerRight && (
+                                <div className="flex flex-wrap items-center gap-2 max-[1399px]:w-full max-[1399px]:justify-end">
+                                    {headerRight}
+                                </div>
+                            )}
                         </div>
                     </header>
 
@@ -815,45 +917,54 @@ export default function AdminLayout({
                         </div>
                     )}
 
-                    <main className="mx-auto w-full max-w-7xl flex-1 p-5 sm:p-6">{children}</main>
+                    <main className="mx-auto w-full max-w-7xl flex-1 p-5 sm:p-6">{tenantError && <p role="alert">{tenantError}</p>}{children}</main>
                 </div>
             </div>
 
             {newTenantOpen && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
                     <form
+                        ref={(node) => { tenantCreate.formRef.current = node; tenantDialogRef.current = node; }}
+                        tabIndex={-1}
+                        role="dialog" aria-modal="true" aria-labelledby="tenant-create-title"
                         onSubmit={createTenant}
                         className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
                     >
-                        <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                            New {panel.tenancy?.label || 'Workspace'}
+                        <h3 id="tenant-create-title" className="text-sm font-semibold text-slate-900 dark:text-white">
+                            {t('newRecord', { label: tLabel(panel.tenancy?.label || 'Workspace') })}
                         </h3>
+                        <label htmlFor="tenant-name" className="mt-3 block text-sm text-slate-600 dark:text-slate-300">{t('workspaceName')}</label>
                         <input
+                            id="tenant-name" name="name" autoComplete="organization"
                             type="text"
                             required
+                            aria-invalid={!!tenantCreate.errors.name}
+                            aria-describedby={tenantCreate.errors.name ? 'tenant-name-error' : undefined}
                             value={newTenantName}
                             onChange={(e) => setNewTenantName(e.target.value)}
-                            placeholder="Workspace name"
+                            placeholder={t('workspaceName')}
                             className="mt-3 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                         />
+                        {Object.entries(tenantCreate.errors).map(([key, text]) => <p key={key} id={key === 'name' ? 'tenant-name-error' : undefined} role="alert" tabIndex={-1} className="focus-visible:ring-2 focus-visible:ring-cyan-500 mt-1 text-xs text-rose-600">{text}</p>)}
                         <div className="mt-4 flex justify-end gap-2">
                             <button
                                 type="button"
                                 onClick={() => setNewTenantOpen(false)}
                                 className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-300"
                             >
-                                Cancel
+                                {t('cancel')}
                             </button>
                             <button
-                                type="submit"
-                                className="rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-cyan-700"
+                                type="submit" disabled={tenantCreate.loading}
+                                className="rounded-lg bg-cyan-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-cyan-800"
                             >
-                                Create
+                                {t('create')}
                             </button>
                         </div>
                     </form>
                 </div>
             )}
+            <AssistantChat launcher />
         </div>
     );
 }

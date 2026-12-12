@@ -76,7 +76,10 @@ test.describe('Asaka E2E Smoke Tests', () => {
 
         await page.goto('/admin/orders', { waitUntil: 'networkidle' });
 
-        // Toolbar table PDF export button
+        // The export links sit in the Export menu of the toolbar.
+        await page.getByRole('button', { name: /^(export|エクスポート)$/i }).click();
+
+        // Toolbar table PDF export link
         const tablePdfLink = page.locator('a[href*="/export.pdf"]').first();
         await expect(tablePdfLink).toBeVisible();
         const tablePdfHref = await tablePdfLink.getAttribute('href');
@@ -163,6 +166,7 @@ test.describe('Asaka E2E Smoke Tests', () => {
 
         await page.goto('/admin/orders', { waitUntil: 'networkidle' });
 
+        await page.getByRole('button', { name: /^(export|エクスポート)$/i }).click();
         const exportLink = page.locator('a[href*="/export.csv"]').first();
         await expect(exportLink).toBeVisible();
         const exportHref = await exportLink.getAttribute('href');

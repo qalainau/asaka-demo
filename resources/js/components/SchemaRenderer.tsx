@@ -20,6 +20,7 @@ import {
     Plus,
     Quote,
     RemoveFormatting,
+    Save,
     Search,
     Star,
     Strikethrough,
@@ -28,9 +29,14 @@ import {
     UploadCloud,
     X,
 } from 'lucide-react';
-import { type ClipboardEvent, type ComponentType, useEffect, useMemo, useRef, useState } from 'react';
+import { type ClipboardEvent, type ComponentType, createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 
+import AssistantChat, { AssistantSectionContext } from '@/components/AssistantChat';
+
+import { useDialogFocus, usePopoverFocus } from '@/lib/useDialogFocus';
 import { asakaHeaders } from '@/lib/csrf';
+import { useFormat } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
 
 export type SchemaOption = {
     value: string;
@@ -54,6 +60,8 @@ export type SchemaBuilderBlock = {
 export type SchemaFieldType =
     | 'text'
     | 'email'
+    | 'url'
+    | 'tel'
     | 'number'
     | 'password'
     | 'select'
@@ -97,8 +105,11 @@ export type SchemaField = {
     hint?: string;
     prefix?: string;
     suffix?: string;
+    // ISO 4217 code for the money a field shows (a repeater's subtotal); USD when absent.
+    currency?: string;
     disabled?: boolean;
     read_only?: boolean;
+    not_editable?: boolean;
     live?: boolean;
     async_search?: boolean;
     create_option_form?: SchemaNode[];
@@ -123,7 +134,7 @@ export type SchemaField = {
 };
 
 export type SchemaNode = {
-    kind: 'section' | 'tabs' | 'tab' | 'grid' | 'wizard' | 'step' | 'fieldset' | 'split' | 'callout' | 'placeholder' | 'field';
+    kind: 'assistant' | 'section' | 'tabs' | 'tab' | 'grid' | 'wizard' | 'step' | 'fieldset' | 'split' | 'callout' | 'placeholder' | 'field';
     label?: string;
     description?: string;
     icon?: string;
@@ -138,9 +149,14 @@ export type SchemaNode = {
     visible_when?: SchemaCondition;
     required_when?: SchemaCondition;
     disabled_when?: SchemaCondition;
+    // A section with a save button saves its own fields on the edit page; key names it to the server.
+    key?: string;
+    save_button?: boolean;
 };
 
 export type AsakaCustomFieldProps = {
+    id?: string;
+    labelId?: string;
     field: SchemaField;
     value: unknown;
     onChange: (value: unknown) => void;
@@ -163,14 +179,15 @@ export function getAsakaField(name: string): AsakaCustomFieldComponent | undefin
 }
 
 // Built-in demo custom field: interactive 1-5 Star Rating
-function StarRatingCustomField({ value, onChange }: AsakaCustomFieldProps) {
+function StarRatingCustomField({ id, labelId, value, onChange }: AsakaCustomFieldProps) {
+    const { t } = useI18n();
     const rating = Math.max(0, Math.min(5, Number(value ?? 0) || 0));
     const [hover, setHover] = useState<number | null>(null);
     const active = hover ?? rating;
-    const labels = ['Unrated', 'Needs work', 'Fair', 'Good', 'Very good', 'Outstanding'];
+    const labels = [t('ratingUnrated'), t('ratingNeedsWork'), t('ratingFair'), t('ratingGood'), t('ratingVeryGood'), t('ratingOutstanding')];
 
     return (
-        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 dark:border-slate-700 dark:bg-slate-800/80">
+        <div id={id} role="group" aria-labelledby={labelId} className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 dark:border-slate-700 dark:bg-slate-800/80">
             <div className="flex items-center gap-1" onMouseLeave={() => setHover(null)}>
                 {[1, 2, 3, 4, 5].map((star) => {
                     const filled = star <= active;
@@ -180,8 +197,8 @@ function StarRatingCustomField({ value, onChange }: AsakaCustomFieldProps) {
                             type="button"
                             onMouseEnter={() => setHover(star)}
                             onClick={() => onChange(star)}
-                            aria-label={`Rate ${star} out of 5`}
-                            className="rounded-md p-1 transition hover:scale-110 focus:outline-none"
+                            aria-label={t('rateStars', { star })}
+                            className="rounded-md p-1 transition hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500"
                         >
                             <Star
                                 className={`h-5 w-5 transition ${
@@ -194,7 +211,7 @@ function StarRatingCustomField({ value, onChange }: AsakaCustomFieldProps) {
                     );
                 })}
             </div>
-            <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
+            <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
                 {active} / 5 · {labels[active] ?? ''}
             </span>
         </div>
@@ -235,6 +252,14 @@ export function evaluateCondition(
         default:
             return true;
     }
+}
+
+// withoutReadOnly is the values of a form without the fields that the user may
+// not edit: they are shown, never sent, so a save cannot change them.
+export function withoutReadOnly(values: Record<string, unknown>, nodes: SchemaNode[] | undefined): Record<string, unknown> {
+    const readOnly = new Set(collectFieldsFromSchema(nodes).filter((f) => f.not_editable).map((f) => f.name));
+    if (readOnly.size === 0) return values;
+    return Object.fromEntries(Object.entries(values).filter(([name]) => !readOnly.has(name)));
 }
 
 export function collectFieldsFromSchema(nodes: SchemaNode[] | undefined): SchemaField[] {
@@ -399,11 +424,6 @@ function gridColsClass(columns?: number): string {
     return 'grid grid-cols-1 gap-4';
 }
 
-function formatUSD(n: number): string {
-    if (!Number.isFinite(n)) return '$0';
-    return `$${Math.round(n).toLocaleString('en-US')}`;
-}
-
 function escapeHtml(text: string): string {
     return text
         .replace(/&/g, '&amp;')
@@ -514,7 +534,7 @@ function renderInlineMarkdown(line: string): string {
     out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>');
     out = out.replace(
         /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
-        '<a href="$2" target="_blank" rel="noopener noreferrer" class="text-cyan-600 underline dark:text-cyan-400">$1</a>',
+        '<a href="$2" target="_blank" rel="noopener noreferrer" class="text-cyan-700 underline dark:text-cyan-400">$1</a>',
     );
     return out;
 }
@@ -671,6 +691,8 @@ const COLOR_PRESETS = [
 ];
 
 function PasswordInputField({
+    id,
+    invalid,
     field,
     value,
     onChange,
@@ -678,23 +700,31 @@ function PasswordInputField({
     field: SchemaField;
     value: string;
     onChange: (val: string) => void;
+    id: string;
+    invalid?: boolean;
 }) {
+    const { t } = useI18n();
     const [visible, setVisible] = useState(false);
     return (
-        <div className="relative">
+        <div className="relative" dir="ltr">
             <input
+                id={id}
+                name={field.name}
+                aria-invalid={invalid || undefined}
+                readOnly={field.read_only}
                 type={visible ? 'text' : 'password'}
+                dir="ltr"
                 required={field.required}
                 placeholder={field.placeholder}
                 value={value}
                 onChange={(e) => onChange(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-white py-2 pe-9 ps-3 text-sm focus:border-cyan-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                className="w-full rounded-lg border border-slate-300 bg-white py-2 pe-9 ps-3 text-sm focus:border-cyan-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:border-slate-700 dark:bg-slate-800 placeholder:text-slate-500 dark:placeholder:text-slate-400"
             />
             <button
                 type="button"
                 onClick={() => setVisible((v) => !v)}
-                aria-label={visible ? 'Hide password' : 'Show password'}
-                className="absolute top-1/2 end-2.5 -translate-y-1/2 text-slate-400 transition hover:text-slate-600 dark:hover:text-slate-200"
+                aria-label={visible ? t('hidePassword') : t('showPassword')}
+                className="absolute top-1/2 end-2.5 -translate-y-1/2 text-slate-500 transition hover:text-slate-600 dark:hover:text-slate-200 dark:text-slate-400"
             >
                 {visible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
             </button>
@@ -703,6 +733,8 @@ function PasswordInputField({
 }
 
 function SearchableSelect({
+    id,
+    labelId,
     field,
     options,
     value,
@@ -711,6 +743,8 @@ function SearchableSelect({
     tLabel,
     asyncEndpoint,
 }: {
+    id?: string;
+    labelId?: string;
     field: SchemaField;
     options: SchemaOption[];
     value: string;
@@ -720,6 +754,7 @@ function SearchableSelect({
     asyncEndpoint?: string;
 }) {
     const [open, setOpen] = useState(false);
+    const popoverRef = usePopoverFocus(open, () => { setOpen(false); setQuery(''); });
     const [query, setQuery] = useState('');
     const [remoteOptions, setRemoteOptions] = useState<SchemaOption[]>([]);
     const [loadingRemote, setLoadingRemote] = useState(false);
@@ -802,21 +837,10 @@ function SearchableSelect({
                 setQuery('');
             }
         };
-        const onKeyDown = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') {
-                e.preventDefault();
-                setOpen(false);
-                setQuery('');
-                triggerRef.current?.focus();
-            }
-        };
-
         document.addEventListener('mousedown', onMouseDown);
-        document.addEventListener('keydown', onKeyDown);
         return () => {
             window.clearTimeout(timer);
             document.removeEventListener('mousedown', onMouseDown);
-            document.removeEventListener('keydown', onKeyDown);
         };
     }, [open]);
 
@@ -838,46 +862,46 @@ function SearchableSelect({
                 ref={triggerRef}
                 type="button"
                 aria-haspopup="listbox"
-                aria-expanded={open}
+                aria-expanded={open} id={id} aria-labelledby={`${labelId} ${id}-value`}
                 onClick={() => {
                     setOpen((prev) => {
                         if (prev) setQuery('');
                         return !prev;
                     });
                 }}
-                className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-start text-sm transition hover:border-slate-400 focus:border-cyan-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:hover:border-slate-600"
+                className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-start text-sm transition hover:border-slate-400 focus:border-cyan-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:hover:border-slate-600 placeholder:text-slate-500 dark:placeholder:text-slate-400"
             >
-                <span
+                <span id={`${id}-value`}
                     className={
                         selectedOption
                             ? 'truncate text-slate-900 dark:text-slate-100'
-                            : 'truncate text-slate-400 dark:text-slate-500'
+                            : 'truncate text-slate-500 dark:text-slate-400'
                     }
                 >
                     {selectedOption ? displayLabel(selectedOption) : placeholderText}
                 </span>
                 <ChevronDown
-                    className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`}
+                    className={`h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`}
                 />
             </button>
 
             {open && (
-                <div className="absolute start-0 z-50 mt-1.5 w-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
+                <div ref={popoverRef} className="absolute start-0 z-50 mt-1.5 w-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
                     <div className="flex items-center gap-2 border-b border-slate-100 px-3 py-2 dark:border-slate-800">
-                        <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                        <Search className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
                         <input
-                            ref={inputRef}
+                            ref={inputRef} aria-label={t('searchPlaceholder')}
                             type="text"
                             value={query}
                             onChange={(e) => setQuery(e.target.value)}
                             placeholder={t('searchOptionsPlaceholder')}
-                            className="w-full bg-transparent text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
+                            className="w-full bg-transparent text-xs text-slate-800 placeholder:text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:text-slate-100 dark:placeholder:text-slate-400"
                         />
-                        {loadingRemote && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-slate-400" />}
+                        {loadingRemote && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-slate-500 dark:text-slate-400" />}
                     </div>
                     <ul role="listbox" className="max-h-56 overflow-y-auto p-1">
                         {filteredOptions.length === 0 ? (
-                            <li className="px-3 py-4 text-center text-xs text-slate-400 dark:text-slate-500">
+                            <li className="px-3 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
                                 {t('noMatches')}
                             </li>
                         ) : (
@@ -893,6 +917,7 @@ function SearchableSelect({
                                                 onChange(opt.value);
                                                 setOpen(false);
                                                 setQuery('');
+                                                triggerRef.current?.focus();
                                             }}
                                             className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-start text-xs transition ${
                                                 isSelected
@@ -902,7 +927,7 @@ function SearchableSelect({
                                         >
                                             <span className="truncate">{displayLabel(opt)}</span>
                                             {isSelected && (
-                                                <Check className="h-3.5 w-3.5 shrink-0 text-cyan-600 dark:text-cyan-400" />
+                                                <Check className="h-3.5 w-3.5 shrink-0 text-cyan-700 dark:text-cyan-400" />
                                             )}
                                         </button>
                                     </li>
@@ -917,6 +942,8 @@ function SearchableSelect({
 }
 
 function MultiSelectField({
+    id,
+    labelId,
     field,
     options,
     value,
@@ -924,6 +951,8 @@ function MultiSelectField({
     t,
     tLabel,
 }: {
+    id?: string;
+    labelId?: string;
     field: SchemaField;
     options: SchemaOption[];
     value: unknown;
@@ -933,9 +962,12 @@ function MultiSelectField({
 }) {
     const selected = useMemo(() => parseStringArray(value), [value]);
     const [open, setOpen] = useState(false);
+    const popoverRef = usePopoverFocus(open, () => { setOpen(false); setQuery(''); });
     const [query, setQuery] = useState('');
     const containerRef = useRef<HTMLDivElement | null>(null);
     const inputRef = useRef<HTMLInputElement | null>(null);
+    const removeButtonRefs = useRef(new Map<string, HTMLButtonElement>());
+    const toggleRef = useRef<HTMLButtonElement | null>(null);
 
     const optByVal = useMemo(() => new Map(options.map((o) => [o.value, o])), [options]);
 
@@ -973,18 +1005,11 @@ function MultiSelectField({
     return (
         <div ref={containerRef} className="relative">
             <div
-                onClick={() => {
-                    setOpen(true);
-                    window.setTimeout(() => inputRef.current?.focus(), 0);
-                }}
-                className="flex min-h-[38px] w-full cursor-pointer flex-wrap items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm transition hover:border-slate-400 focus-within:border-cyan-500 dark:border-slate-700 dark:bg-slate-800"
+                onClick={() => { if (!open) { document.getElementById(id ?? '')?.focus(); setOpen(true); } }}
+                className="flex min-h-[38px] w-full cursor-pointer flex-wrap items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm transition hover:border-slate-400 focus-within:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 placeholder:text-slate-500 dark:placeholder:text-slate-400"
             >
-                {selected.length === 0 ? (
-                    <span className="px-0.5 text-slate-400 dark:text-slate-500">
-                        {t('selectPlaceholder', { label: tLabel(field.label) })}
-                    </span>
-                ) : (
-                    selected.map((val) => {
+                {selected.length > 0 && (
+                    selected.map((val, index) => {
                         const opt = optByVal.get(val);
                         return (
                             <span
@@ -994,12 +1019,22 @@ function MultiSelectField({
                                 <span>{opt ? tLabel(opt.label) : val}</span>
                                 <button
                                     type="button"
+                                    ref={(button) => {
+                                        if (button) removeButtonRefs.current.set(val, button);
+                                        else removeButtonRefs.current.delete(val);
+                                    }}
                                     onClick={(e) => {
                                         e.stopPropagation();
+                                        if (document.activeElement === e.currentTarget) {
+                                            const next = removeButtonRefs.current.get(selected[index + 1])
+                                                ?? removeButtonRefs.current.get(selected[index - 1])
+                                                ?? toggleRef.current;
+                                            next?.focus();
+                                        }
                                         toggleOption(val);
                                     }}
                                     className="rounded hover:text-rose-600"
-                                    aria-label={`Remove ${val}`}
+                                    aria-label={t('removeNamed', { name: val })}
                                 >
                                     <X className="h-3 w-3" />
                                 </button>
@@ -1007,29 +1042,37 @@ function MultiSelectField({
                         );
                     })
                 )}
-                <ChevronDown
-                    className={`ms-auto h-4 w-4 shrink-0 text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`}
-                />
+                <button
+                    ref={toggleRef}
+                    type="button" aria-expanded={open} id={id}
+                    aria-labelledby={[labelId, selected.length === 0 ? `${id}-placeholder` : undefined].filter(Boolean).join(' ') || undefined}
+                    aria-label={t('selectPlaceholder', { label: tLabel(field.label) })}
+                    onClick={(e) => { e.stopPropagation(); setOpen((prev) => !prev); }}
+                    className="flex min-w-4 flex-1 items-center justify-between self-stretch rounded text-start focus-visible:ring-2 focus-visible:ring-cyan-500"
+                >
+                    {selected.length === 0 && <span id={`${id}-placeholder`} className="px-0.5 text-slate-500 dark:text-slate-400">{t('selectPlaceholder', { label: tLabel(field.label) })}</span>}
+                    <ChevronDown className={`ms-auto h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`} />
+                </button>
             </div>
 
             {open && (
-                <div className="absolute start-0 z-50 mt-1.5 w-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
+                <div ref={popoverRef} className="absolute start-0 z-50 mt-1.5 w-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
                     {field.searchable && (
                         <div className="flex items-center gap-2 border-b border-slate-100 px-3 py-2 dark:border-slate-800">
-                            <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                            <Search className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
                             <input
-                                ref={inputRef}
+                                ref={inputRef} aria-label={t('searchPlaceholder')}
                                 type="text"
                                 value={query}
                                 onChange={(e) => setQuery(e.target.value)}
                                 placeholder={t('searchOptionsPlaceholder')}
-                                className="w-full bg-transparent text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none dark:text-slate-100"
+                                className="w-full bg-transparent text-xs text-slate-800 placeholder:text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:text-slate-100 dark:placeholder:text-slate-400"
                             />
                         </div>
                     )}
                     <ul className="max-h-56 overflow-y-auto p-1">
                         {filteredOptions.length === 0 ? (
-                            <li className="px-3 py-4 text-center text-xs text-slate-400">{t('noMatches')}</li>
+                            <li className="px-3 py-4 text-center text-xs text-slate-500 dark:text-slate-400">{t('noMatches')}</li>
                         ) : (
                             filteredOptions.map((opt) => {
                                 const isSel = selected.includes(opt.value);
@@ -1045,7 +1088,7 @@ function MultiSelectField({
                                             }`}
                                         >
                                             <span>{tLabel(opt.label)}</span>
-                                            {isSel && <Check className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />}
+                                            {isSel && <Check className="h-3.5 w-3.5 text-cyan-700 dark:text-cyan-400" />}
                                         </button>
                                     </li>
                                 );
@@ -1059,24 +1102,28 @@ function MultiSelectField({
 }
 
 function CheckboxField({
+    id,
+    labelId,
     field,
     checked,
     onChange,
     tLabel,
 }: {
+    id?: string;
+    labelId?: string;
     field: SchemaField;
     checked: boolean;
     onChange: (val: boolean) => void;
     tLabel: (enText: string) => string;
 }) {
     return (
-        <label className="flex cursor-pointer items-center gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2.5 transition hover:border-slate-300 dark:border-slate-700 dark:bg-slate-800/80 dark:hover:border-slate-600">
-            <input
+        <label id={labelId} className="flex cursor-pointer items-center gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2.5 transition hover:border-slate-300 dark:border-slate-700 dark:bg-slate-800/80 dark:hover:border-slate-600">
+            <input id={id} aria-labelledby={labelId}
                 type="checkbox"
                 checked={checked}
                 required={field.required}
                 onChange={(e) => onChange(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-cyan-600 focus:ring-cyan-500 dark:border-slate-600 dark:bg-slate-900"
+                className="h-4 w-4 rounded border-slate-300 text-cyan-700 focus:ring-cyan-500 dark:border-slate-600 dark:bg-slate-900 dark:text-cyan-400 placeholder:text-slate-500 dark:placeholder:text-slate-400"
             />
             <span className="text-sm font-medium text-slate-800 dark:text-slate-200">
                 {tLabel(field.label)}
@@ -1087,11 +1134,15 @@ function CheckboxField({
 }
 
 function ToggleField({
+    id,
+    labelId,
     field,
     checked,
     onChange,
     tLabel,
 }: {
+    id?: string;
+    labelId?: string;
     field: SchemaField;
     checked: boolean;
     onChange: (val: boolean) => void;
@@ -1099,16 +1150,16 @@ function ToggleField({
 }) {
     return (
         <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2.5 dark:border-slate-700 dark:bg-slate-800/80">
-            <span className="text-sm font-medium text-slate-800 dark:text-slate-200">
+            <span id={labelId} className="text-sm font-medium text-slate-800 dark:text-slate-200">
                 {tLabel(field.label)}
                 {field.required && <span className="ms-1 text-rose-500">*</span>}
             </span>
             <button
                 type="button"
-                role="switch"
+                role="switch" id={id} aria-labelledby={labelId}
                 aria-checked={checked}
                 onClick={() => onChange(!checked)}
-                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors duration-200 focus:ring-2 focus:ring-cyan-500 focus:ring-offset-1 focus:outline-none dark:focus:ring-offset-slate-900 ${
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors duration-200 focus:ring-2 focus:ring-cyan-500 focus:ring-offset-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:focus:ring-offset-slate-900 ${
                     checked ? 'bg-emerald-500 dark:bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
                 }`}
             >
@@ -1123,11 +1174,15 @@ function ToggleField({
 }
 
 function CheckboxListField({
+    id,
+    labelId,
     field,
     value,
     onChange,
     tLabel,
 }: {
+    id?: string;
+    labelId?: string;
     field: SchemaField;
     value: unknown;
     onChange: (vals: string[]) => void;
@@ -1145,7 +1200,7 @@ function CheckboxListField({
     }
 
     return (
-        <div className={gridColsClass(field.columns ?? 2)}>
+        <div id={id} role="group" aria-labelledby={labelId} className={gridColsClass(field.columns ?? 2)}>
             {options.map((opt) => {
                 const isChecked = selected.includes(opt.value);
                 return (
@@ -1161,7 +1216,7 @@ function CheckboxListField({
                             type="checkbox"
                             checked={isChecked}
                             onChange={() => toggle(opt.value)}
-                            className="h-3.5 w-3.5 rounded border-slate-300 text-cyan-600 focus:ring-cyan-500"
+                            className="h-3.5 w-3.5 rounded border-slate-300 text-cyan-700 focus:ring-cyan-500 dark:text-cyan-400 placeholder:text-slate-500 dark:placeholder:text-slate-400"
                         />
                         <span>{tLabel(opt.label)}</span>
                     </label>
@@ -1172,11 +1227,15 @@ function CheckboxListField({
 }
 
 function RadioField({
+    id,
+    labelId,
     field,
     value,
     onChange,
     tLabel,
 }: {
+    id?: string;
+    labelId?: string;
     field: SchemaField;
     value: string;
     onChange: (val: string) => void;
@@ -1184,7 +1243,7 @@ function RadioField({
 }) {
     const options = field.options ?? [];
     return (
-        <div className={field.inline ? 'flex flex-wrap items-center gap-3' : 'space-y-2'}>
+        <div id={id} role="group" aria-labelledby={labelId} className={field.inline ? 'flex flex-wrap items-center gap-3' : 'space-y-2'}>
             {options.map((opt) => {
                 const isSelected = value === opt.value;
                 return (
@@ -1202,7 +1261,7 @@ function RadioField({
                             value={opt.value}
                             checked={isSelected}
                             onChange={() => onChange(opt.value)}
-                            className="h-3.5 w-3.5 border-slate-300 text-cyan-600 focus:ring-cyan-500"
+                            className="h-3.5 w-3.5 border-slate-300 text-cyan-700 focus:ring-cyan-500 dark:text-cyan-400 placeholder:text-slate-500 dark:placeholder:text-slate-400"
                         />
                         <span>{tLabel(opt.label)}</span>
                     </label>
@@ -1213,11 +1272,15 @@ function RadioField({
 }
 
 function ToggleButtonsField({
+    id,
+    labelId,
     field,
     value,
     onChange,
     tLabel,
 }: {
+    id?: string;
+    labelId?: string;
     field: SchemaField;
     value: unknown;
     onChange: (val: unknown) => void;
@@ -1240,7 +1303,7 @@ function ToggleButtonsField({
     }
 
     return (
-        <div className="inline-flex flex-wrap gap-1 rounded-xl border border-slate-200 bg-slate-100/80 p-1 dark:border-slate-700 dark:bg-slate-800/80">
+        <div id={id} role="group" aria-labelledby={labelId} className="inline-flex flex-wrap gap-1 rounded-xl border border-slate-200 bg-slate-100/80 p-1 dark:border-slate-700 dark:bg-slate-800/80">
             {options.map((opt) => {
                 const isActive = field.multiple ? selectedArr.includes(opt.value) : singleVal === opt.value;
                 return (
@@ -1250,7 +1313,7 @@ function ToggleButtonsField({
                         onClick={() => handleClick(opt.value)}
                         className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                             isActive
-                                ? 'bg-emerald-600 text-white shadow-xs dark:bg-emerald-500 dark:text-slate-950'
+                                ? 'bg-emerald-700 text-white shadow-xs dark:bg-emerald-500 dark:text-slate-950'
                                 : 'text-slate-600 hover:bg-white/70 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-700/70'
                         }`}
                     >
@@ -1263,10 +1326,14 @@ function ToggleButtonsField({
 }
 
 function SliderField({
+    id,
+    labelId,
     field,
     value,
     onChange,
 }: {
+    id?: string;
+    labelId?: string;
     field: SchemaField;
     value: unknown;
     onChange: (val: number) => void;
@@ -1279,13 +1346,13 @@ function SliderField({
     return (
         <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-3 dark:border-slate-700 dark:bg-slate-800/80">
             <div className="mb-2 flex items-center justify-between gap-2">
-                <span className="text-[11px] font-medium text-slate-400 tabular-nums">{min}</span>
+                <span className="text-[11px] font-medium text-slate-500 tabular-nums dark:text-slate-400">{min}</span>
                 <span className="rounded-full bg-cyan-50 px-2.5 py-0.5 text-xs font-bold text-cyan-700 tabular-nums ring-1 ring-cyan-500/25 dark:bg-cyan-950/60 dark:text-cyan-300">
                     {numVal}
                 </span>
-                <span className="text-[11px] font-medium text-slate-400 tabular-nums">{max}</span>
+                <span className="text-[11px] font-medium text-slate-500 tabular-nums dark:text-slate-400">{max}</span>
             </div>
-            <input
+            <input id={id} aria-labelledby={labelId}
                 type="range"
                 min={min}
                 max={max}
@@ -1299,9 +1366,13 @@ function SliderField({
 }
 
 function ColorPickerField({
+    id,
+    labelId,
     value,
     onChange,
 }: {
+    id?: string;
+    labelId?: string;
     value: string;
     onChange: (val: string) => void;
 }) {
@@ -1310,18 +1381,18 @@ function ColorPickerField({
     return (
         <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-2.5 dark:border-slate-700 dark:bg-slate-800/80">
             <div className="flex items-center gap-2">
-                <input
+                <input id={id} aria-labelledby={labelId}
                     type="color"
                     value={safeColor}
                     onChange={(e) => onChange(e.target.value)}
                     className="h-8 w-10 cursor-pointer rounded-md border border-slate-300 bg-transparent p-0.5 dark:border-slate-600"
                 />
-                <input
+                <input aria-labelledby={labelId}
                     type="text"
                     value={value}
                     onChange={(e) => onChange(e.target.value)}
                     placeholder="#06b6d4"
-                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-cyan-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-cyan-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:border-slate-700 dark:bg-slate-900 placeholder:text-slate-500 dark:placeholder:text-slate-400"
                 />
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
@@ -1345,16 +1416,21 @@ function ColorPickerField({
 }
 
 function FileUploadField({
+    id,
+    labelId,
     field,
     value,
     onChange,
     prefix,
 }: {
+    id?: string;
+    labelId?: string;
     field: SchemaField;
     value: unknown;
     onChange: (val: unknown) => void;
     prefix: string;
 }) {
+    const { t } = useI18n();
     const fileInputRef = useRef<HTMLInputElement | null>(null);
     const [uploading, setUploading] = useState(false);
     const [dragActive, setDragActive] = useState(false);
@@ -1383,13 +1459,23 @@ function FileUploadField({
                 const resp = await fetch(`${prefix}/upload`, {
                     method: 'POST',
                     headers: {
+                        Accept: 'application/json',
                         'X-XSRF-TOKEN': getXsrfToken(),
                     },
                     body: fd,
                 });
+                // A form over the server's limit is refused before Asaka answers, and not always in JSON.
+                if (resp.status === 413) {
+                    setUploadErr(t('uploadTooLarge'));
+                    break;
+                }
+                if (!(resp.headers.get('content-type') ?? '').includes('json')) {
+                    setUploadErr(t('uploadFailedStatus', { status: resp.status }));
+                    break;
+                }
                 const json = (await resp.json()) as { url?: string; error?: string };
                 if (!resp.ok || !json.url) {
-                    setUploadErr(json.error || 'Upload failed.');
+                    setUploadErr(json.error || t('uploadFailed'));
                     break;
                 }
                 uploaded.push(json.url);
@@ -1402,7 +1488,7 @@ function FileUploadField({
                 }
             }
         } catch {
-            setUploadErr('Network error while uploading file.');
+            setUploadErr(t('uploadNetworkError'));
         } finally {
             setUploading(false);
             if (fileInputRef.current) fileInputRef.current.value = '';
@@ -1430,15 +1516,21 @@ function FileUploadField({
                     setDragActive(false);
                     void handleFiles(e.dataTransfer.files);
                 }}
+                role="button" tabIndex={0} aria-describedby={labelId}
+                onKeyDown={(e) => {
+                    if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                        e.preventDefault(); fileInputRef.current?.click();
+                    }
+                }}
                 onClick={() => fileInputRef.current?.click()}
-                className={`flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed px-4 py-5 text-center transition ${
+                className={`focus-visible:ring-2 focus-visible:ring-cyan-500 flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed px-4 py-5 text-center transition ${
                     dragActive
                         ? 'border-cyan-500 bg-cyan-50/70 dark:bg-cyan-950/30'
                         : 'border-slate-300 bg-slate-50/70 hover:border-cyan-400 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900/40 dark:hover:border-cyan-600'
                 }`}
             >
                 <input
-                    ref={fileInputRef}
+                    ref={fileInputRef} id={id} aria-labelledby={labelId}
                     type="file"
                     accept={field.accept}
                     multiple={field.multiple}
@@ -1446,16 +1538,16 @@ function FileUploadField({
                     className="hidden"
                 />
                 {uploading ? (
-                    <Loader2 className="h-5 w-5 animate-spin text-cyan-600" />
+                    <Loader2 className="h-5 w-5 animate-spin text-cyan-700 dark:text-cyan-400" />
                 ) : (
-                    <UploadCloud className="h-5 w-5 text-slate-400" />
+                    <UploadCloud className="h-5 w-5 text-slate-500 dark:text-slate-400" />
                 )}
-                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    {uploading ? 'Uploading...' : 'Drop file(s) here or click to browse'}
+                <p id={`${id}-drop`} className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    {uploading ? t('uploading') : t('dropFiles')}
                 </p>
-                <p className="text-[11px] text-slate-400 dark:text-slate-500">
-                    {field.accept ? `Accepted: ${field.accept}` : 'PNG, JPG, GIF, WEBP, SVG, PDF, CSV, TXT, JSON'}
-                    {field.max_size_kb ? ` · Max ${Math.round(field.max_size_kb / 1024)} MB` : ''}
+                <p id={`${id}-drop-description`} className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {field.accept ? t('uploadAccepted', { accept: field.accept }) : t('uploadDefaultTypes')}
+                    {field.max_size_kb ? ` · ${t('uploadMax', { mb: Math.round(field.max_size_kb / 1024) })}` : ''}
                 </p>
             </div>
 
@@ -1474,7 +1566,7 @@ function FileUploadField({
                                 <button
                                     type="button"
                                     onClick={() => removeUrl(url)}
-                                    aria-label={`Remove ${fileName}`}
+                                    aria-label={t('removeNamed', { name: fileName })}
                                     className="absolute top-1 end-1 rounded-full bg-slate-900/75 p-1 text-white opacity-90 transition hover:bg-rose-600"
                                 >
                                     <X className="h-3 w-3" />
@@ -1485,7 +1577,7 @@ function FileUploadField({
                                 key={url}
                                 className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                             >
-                                <FileText className="h-3.5 w-3.5 text-cyan-600" />
+                                <FileText className="h-3.5 w-3.5 text-cyan-700 dark:text-cyan-400" />
                                 <a
                                     href={url}
                                     target="_blank"
@@ -1497,8 +1589,8 @@ function FileUploadField({
                                 <button
                                     type="button"
                                     onClick={() => removeUrl(url)}
-                                    aria-label={`Remove ${fileName}`}
-                                    className="text-slate-400 hover:text-rose-600"
+                                    aria-label={t('removeNamed', { name: fileName })}
+                                    className="text-slate-500 hover:text-rose-600 dark:text-slate-400"
                                 >
                                     <X className="h-3.5 w-3.5" />
                                 </button>
@@ -1512,12 +1604,17 @@ function FileUploadField({
 }
 
 function RichEditorField({
+    id,
+    labelId,
     value,
     onChange,
 }: {
+    id?: string;
+    labelId?: string;
     value: string;
     onChange: (html: string) => void;
 }) {
+    const { t } = useI18n();
     const editorRef = useRef<HTMLDivElement | null>(null);
     const lastInternalHtml = useRef<string>('');
 
@@ -1566,7 +1663,7 @@ function RichEditorField({
     }
 
     function insertLink() {
-        const url = window.prompt('Enter URL (https://...)');
+        const url = window.prompt(t('enterUrl'));
         if (url && /^https?:\/\//i.test(url.trim())) {
             exec('createLink', url.trim());
         }
@@ -1576,70 +1673,75 @@ function RichEditorField({
         'rounded-md p-1.5 text-slate-600 transition hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white';
 
     return (
-        <div className="overflow-hidden rounded-xl border border-slate-300 bg-white focus-within:border-cyan-500 dark:border-slate-700 dark:bg-slate-800">
+        <div className="overflow-hidden rounded-xl border border-slate-300 bg-white focus-within:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 placeholder:text-slate-500 dark:placeholder:text-slate-400">
             <div className="flex flex-wrap items-center gap-0.5 border-b border-slate-200 bg-slate-50 px-2 py-1.5 dark:border-slate-700 dark:bg-slate-900/70">
-                <button type="button" title="Bold" onClick={() => exec('bold')} className={btnClass}>
+                <button type="button" title={t('fmtBold')} onClick={() => exec('bold')} className={btnClass}>
                     <Bold className="h-3.5 w-3.5" />
                 </button>
-                <button type="button" title="Italic" onClick={() => exec('italic')} className={btnClass}>
+                <button type="button" title={t('fmtItalic')} onClick={() => exec('italic')} className={btnClass}>
                     <Italic className="h-3.5 w-3.5" />
                 </button>
-                <button type="button" title="Underline" onClick={() => exec('underline')} className={btnClass}>
+                <button type="button" title={t('fmtUnderline')} onClick={() => exec('underline')} className={btnClass}>
                     <Underline className="h-3.5 w-3.5" />
                 </button>
-                <button type="button" title="Strikethrough" onClick={() => exec('strikeThrough')} className={btnClass}>
+                <button type="button" title={t('fmtStrikethrough')} onClick={() => exec('strikeThrough')} className={btnClass}>
                     <Strikethrough className="h-3.5 w-3.5" />
                 </button>
                 <span className="mx-1 h-4 w-px bg-slate-200 dark:bg-slate-700" />
-                <button type="button" title="Heading 2" onClick={() => exec('formatBlock', 'H2')} className={btnClass}>
+                <button type="button" title={t('fmtHeading2')} onClick={() => exec('formatBlock', 'H2')} className={btnClass}>
                     <Heading2 className="h-3.5 w-3.5" />
                 </button>
-                <button type="button" title="Heading 3" onClick={() => exec('formatBlock', 'H3')} className={btnClass}>
+                <button type="button" title={t('fmtHeading3')} onClick={() => exec('formatBlock', 'H3')} className={btnClass}>
                     <Heading3 className="h-3.5 w-3.5" />
                 </button>
                 <span className="mx-1 h-4 w-px bg-slate-200 dark:bg-slate-700" />
-                <button type="button" title="Bullet List" onClick={() => exec('insertUnorderedList')} className={btnClass}>
+                <button type="button" title={t('fmtBulletList')} onClick={() => exec('insertUnorderedList')} className={btnClass}>
                     <List className="h-3.5 w-3.5" />
                 </button>
-                <button type="button" title="Ordered List" onClick={() => exec('insertOrderedList')} className={btnClass}>
+                <button type="button" title={t('fmtOrderedList')} onClick={() => exec('insertOrderedList')} className={btnClass}>
                     <ListOrdered className="h-3.5 w-3.5" />
                 </button>
-                <button type="button" title="Blockquote" onClick={() => exec('formatBlock', 'BLOCKQUOTE')} className={btnClass}>
+                <button type="button" title={t('fmtBlockquote')} onClick={() => exec('formatBlock', 'BLOCKQUOTE')} className={btnClass}>
                     <Quote className="h-3.5 w-3.5" />
                 </button>
                 <span className="mx-1 h-4 w-px bg-slate-200 dark:bg-slate-700" />
-                <button type="button" title="Link" onClick={insertLink} className={btnClass}>
+                <button type="button" title={t('fmtLink')} onClick={insertLink} className={btnClass}>
                     <Link2 className="h-3.5 w-3.5" />
                 </button>
-                <button type="button" title="Code Block" onClick={() => exec('formatBlock', 'PRE')} className={btnClass}>
+                <button type="button" title={t('fmtCodeBlock')} onClick={() => exec('formatBlock', 'PRE')} className={btnClass}>
                     <Code className="h-3.5 w-3.5" />
                 </button>
-                <button type="button" title="Clear Formatting" onClick={() => exec('removeFormat')} className={btnClass}>
+                <button type="button" title={t('fmtClearFormatting')} onClick={() => exec('removeFormat')} className={btnClass}>
                     <RemoveFormatting className="h-3.5 w-3.5" />
                 </button>
             </div>
             <div
-                ref={editorRef}
+                ref={editorRef} id={id} role="textbox" aria-multiline="true" aria-labelledby={labelId}
                 contentEditable
                 suppressContentEditableWarning
                 onInput={emitHtml}
                 onBlur={handleBlur}
                 onPaste={handlePaste}
-                className="min-h-[130px] px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none dark:text-slate-100 [&_blockquote]:border-s-2 [&_blockquote]:border-cyan-500 [&_blockquote]:ps-3 [&_h2]:text-base [&_h2]:font-bold [&_h3]:text-sm [&_h3]:font-semibold [&_ol]:list-decimal [&_ol]:ps-5 [&_pre]:rounded [&_pre]:bg-slate-900 [&_pre]:p-2 [&_pre]:font-mono [&_pre]:text-xs [&_pre]:text-slate-100 [&_ul]:list-disc [&_ul]:ps-5"
+                className="min-h-[130px] px-3.5 py-2.5 text-sm text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:text-slate-100 [&_blockquote]:border-s-2 [&_blockquote]:border-cyan-500 [&_blockquote]:ps-3 [&_h2]:text-base [&_h2]:font-bold [&_h3]:text-sm [&_h3]:font-semibold [&_ol]:list-decimal [&_ol]:ps-5 [&_pre]:rounded [&_pre]:bg-slate-900 [&_pre]:p-2 [&_pre]:font-mono [&_pre]:text-xs [&_pre]:text-slate-100 [&_ul]:list-disc [&_ul]:ps-5"
             />
         </div>
     );
 }
 
 function MarkdownEditorField({
+    id,
+    labelId,
     field,
     value,
     onChange,
 }: {
+    id?: string;
+    labelId?: string;
     field: SchemaField;
     value: string;
     onChange: (val: string) => void;
 }) {
+    const { t } = useI18n();
     const [tab, setTab] = useState<'write' | 'preview'>('write');
     const taRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -1662,11 +1764,12 @@ function MarkdownEditorField({
         'rounded-md p-1.5 text-slate-600 transition hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white';
 
     return (
-        <div className="overflow-hidden rounded-xl border border-slate-300 bg-white focus-within:border-cyan-500 dark:border-slate-700 dark:bg-slate-800">
+        <div className="overflow-hidden rounded-xl border border-slate-300 bg-white focus-within:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 placeholder:text-slate-500 dark:placeholder:text-slate-400">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-2 py-1.5 dark:border-slate-700 dark:bg-slate-900/70">
                 <div className="flex items-center gap-1">
                     <button
                         type="button"
+                        aria-pressed={tab === 'write'}
                         onClick={() => setTab('write')}
                         className={`rounded-md px-2.5 py-1 text-xs font-semibold transition ${
                             tab === 'write'
@@ -1674,10 +1777,11 @@ function MarkdownEditorField({
                                 : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
                         }`}
                     >
-                        Write
+                        {t('mdWrite')}
                     </button>
                     <button
                         type="button"
+                        aria-pressed={tab === 'preview'}
                         onClick={() => setTab('preview')}
                         className={`rounded-md px-2.5 py-1 text-xs font-semibold transition ${
                             tab === 'preview'
@@ -1685,30 +1789,30 @@ function MarkdownEditorField({
                                 : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
                         }`}
                     >
-                        Preview
+                        {t('mdPreview')}
                     </button>
                 </div>
                 {tab === 'write' && (
                     <div className="flex items-center gap-0.5">
-                        <button type="button" title="Bold" onClick={() => wrapSelection('**', '**')} className={btnClass}>
+                        <button type="button" title={t('fmtBold')} onClick={() => wrapSelection('**', '**')} className={btnClass}>
                             <Bold className="h-3.5 w-3.5" />
                         </button>
-                        <button type="button" title="Italic" onClick={() => wrapSelection('*', '*')} className={btnClass}>
+                        <button type="button" title={t('fmtItalic')} onClick={() => wrapSelection('*', '*')} className={btnClass}>
                             <Italic className="h-3.5 w-3.5" />
                         </button>
-                        <button type="button" title="Heading" onClick={() => wrapSelection('## ', '')} className={btnClass}>
+                        <button type="button" title={t('fmtHeading')} onClick={() => wrapSelection('## ', '')} className={btnClass}>
                             <Heading2 className="h-3.5 w-3.5" />
                         </button>
-                        <button type="button" title="Link" onClick={() => wrapSelection('[', '](https://example.com)')} className={btnClass}>
+                        <button type="button" title={t('fmtLink')} onClick={() => wrapSelection('[', '](https://example.com)')} className={btnClass}>
                             <Link2 className="h-3.5 w-3.5" />
                         </button>
-                        <button type="button" title="Code" onClick={() => wrapSelection('`', '`')} className={btnClass}>
+                        <button type="button" title={t('fmtCode')} onClick={() => wrapSelection('`', '`')} className={btnClass}>
                             <Code className="h-3.5 w-3.5" />
                         </button>
-                        <button type="button" title="List" onClick={() => wrapSelection('- ', '')} className={btnClass}>
+                        <button type="button" title={t('fmtList')} onClick={() => wrapSelection('- ', '')} className={btnClass}>
                             <List className="h-3.5 w-3.5" />
                         </button>
-                        <button type="button" title="Quote" onClick={() => wrapSelection('> ', '')} className={btnClass}>
+                        <button type="button" title={t('fmtQuote')} onClick={() => wrapSelection('> ', '')} className={btnClass}>
                             <Quote className="h-3.5 w-3.5" />
                         </button>
                     </div>
@@ -1716,20 +1820,20 @@ function MarkdownEditorField({
             </div>
 
             {tab === 'write' ? (
-                <textarea
+                <textarea id={id} aria-labelledby={labelId}
                     ref={taRef}
                     rows={6}
                     required={field.required}
                     placeholder={field.placeholder}
                     value={value}
                     onChange={(e) => onChange(e.target.value)}
-                    className="w-full resize-y bg-transparent px-3.5 py-2.5 font-mono text-xs text-slate-800 focus:outline-none dark:text-slate-100"
+                    className="w-full resize-y bg-transparent px-3.5 py-2.5 font-mono text-xs text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:text-slate-100"
                 />
             ) : (
                 <div
                     className="min-h-[140px] px-4 py-3 text-slate-700 dark:text-slate-200"
                     dangerouslySetInnerHTML={{
-                        __html: previewHtml || '<p class="text-xs text-slate-400">Nothing to preview.</p>',
+                        __html: previewHtml || `<p class="text-xs text-slate-500 dark:text-slate-400">${escapeHtml(t('nothingToPreview'))}</p>`,
                     }}
                 />
             )}
@@ -1738,14 +1842,19 @@ function MarkdownEditorField({
 }
 
 function TagsInputField({
+    id,
+    labelId,
     field,
     value,
     onChange,
 }: {
+    id?: string;
+    labelId?: string;
     field: SchemaField;
     value: unknown;
     onChange: (tags: string[]) => void;
 }) {
+    const { t } = useI18n();
     const tags = useMemo(() => parseStringArray(value), [value]);
     const [draft, setDraft] = useState('');
 
@@ -1766,7 +1875,7 @@ function TagsInputField({
 
     return (
         <div className="space-y-2">
-            <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 focus-within:border-cyan-500 dark:border-slate-700 dark:bg-slate-800">
+            <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 focus-within:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 placeholder:text-slate-500 dark:placeholder:text-slate-400">
                 {tags.map((tag) => (
                     <span
                         key={tag}
@@ -1776,14 +1885,14 @@ function TagsInputField({
                         <button
                             type="button"
                             onClick={() => removeTag(tag)}
-                            aria-label={`Remove tag ${tag}`}
-                            className="text-slate-400 hover:text-rose-600"
+                            aria-label={t('removeTag', { tag })}
+                            className="text-slate-500 hover:text-rose-600 dark:text-slate-400"
                         >
                             <X className="h-3 w-3" />
                         </button>
                     </span>
                 ))}
-                <input
+                <input id={id} aria-labelledby={labelId}
                     type="text"
                     value={draft}
                     onChange={(e) => setDraft(e.target.value)}
@@ -1798,14 +1907,14 @@ function TagsInputField({
                     onBlur={() => {
                         if (draft.trim()) addTag(draft);
                     }}
-                    placeholder={field.placeholder || 'Type tag and press Enter...'}
-                    className="min-w-[140px] flex-1 bg-transparent py-0.5 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none dark:text-slate-100"
+                    placeholder={field.placeholder || t('tagPlaceholder')}
+                    className="min-w-[140px] flex-1 bg-transparent py-0.5 text-xs text-slate-800 placeholder:text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:text-slate-100 dark:placeholder:text-slate-400"
                 />
             </div>
 
             {availableSuggestions.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] text-slate-400">Suggestions:</span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">{t('suggestions')}</span>
                     {availableSuggestions.map((s) => (
                         <button
                             key={s}
@@ -1823,14 +1932,19 @@ function TagsInputField({
 }
 
 function KeyValueField({
+    id,
+    labelId,
     field,
     value,
     onChange,
 }: {
+    id?: string;
+    labelId?: string;
     field: SchemaField;
     value: unknown;
     onChange: (obj: Record<string, string>) => void;
 }) {
+    const { t, tLabel } = useI18n();
     const initialObj = useMemo(() => parseKeyValueObject(value), [value]);
     const [rows, setRows] = useState<{ k: string; v: string }[]>(() => {
         const entries = Object.entries(initialObj).map(([k, v]) => ({ k, v }));
@@ -1849,10 +1963,10 @@ function KeyValueField({
     }
 
     return (
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900/50">
-            <div className="grid grid-cols-[1fr_1fr_auto] gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-semibold tracking-wider text-slate-500 uppercase dark:border-slate-800 dark:bg-slate-900">
-                <span>{field.key_label || 'Key'}</span>
-                <span>{field.value_label || 'Value'}</span>
+        <div id={id} role="group" aria-labelledby={labelId} className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900/50">
+            <div className="grid grid-cols-[1fr_1fr_auto] gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-semibold tracking-wider text-slate-500 uppercase dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+                <span>{field.key_label ? tLabel(field.key_label) : t('kvKeyPlaceholder')}</span>
+                <span>{field.value_label ? tLabel(field.value_label) : t('kvValuePlaceholder')}</span>
                 <span className="w-7" />
             </div>
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1860,23 +1974,25 @@ function KeyValueField({
                     <div key={idx} className="grid grid-cols-[1fr_1fr_auto] items-center gap-2 px-2.5 py-2">
                         <input
                             type="text"
+                            aria-label={field.key_label ? tLabel(field.key_label) : t('kvKeyPlaceholder')}
                             value={row.k}
-                            placeholder="key"
+                            placeholder={t('kvKeyPlaceholder')}
                             onChange={(e) => {
                                 const next = rows.map((r, i) => (i === idx ? { ...r, k: e.target.value } : r));
                                 sync(next);
                             }}
-                            className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-cyan-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                            className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-cyan-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:border-slate-700 dark:bg-slate-800 placeholder:text-slate-500 dark:placeholder:text-slate-400"
                         />
                         <input
                             type="text"
+                            aria-label={field.value_label ? tLabel(field.value_label) : t('kvValuePlaceholder')}
                             value={row.v}
-                            placeholder="value"
+                            placeholder={t('kvValuePlaceholder')}
                             onChange={(e) => {
                                 const next = rows.map((r, i) => (i === idx ? { ...r, v: e.target.value } : r));
                                 sync(next);
                             }}
-                            className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-cyan-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                            className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-cyan-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:border-slate-700 dark:bg-slate-800 placeholder:text-slate-500 dark:placeholder:text-slate-400"
                         />
                         <button
                             type="button"
@@ -1884,8 +2000,8 @@ function KeyValueField({
                                 const next = rows.filter((_, i) => i !== idx);
                                 sync(next.length > 0 ? next : [{ k: '', v: '' }]);
                             }}
-                            className="rounded-md p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60"
-                            aria-label="Remove row"
+                            className="rounded-md p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:text-slate-400"
+                            aria-label={t('removeRow')}
                         >
                             <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -1899,7 +2015,7 @@ function KeyValueField({
                     className="inline-flex items-center gap-1 text-xs font-semibold text-cyan-700 hover:text-cyan-600 dark:text-cyan-400"
                 >
                     <Plus className="h-3.5 w-3.5" />
-                    <span>Add row</span>
+                    <span>{t('addRow')}</span>
                 </button>
             </div>
         </div>
@@ -1907,14 +2023,19 @@ function KeyValueField({
 }
 
 function CodeEditorField({
+    id,
+    labelId,
     field,
     value,
     onChange,
 }: {
+    id?: string;
+    labelId?: string;
     field: SchemaField;
     value: unknown;
     onChange: (val: string) => void;
 }) {
+    const { t } = useI18n();
     const strValue =
         typeof value === 'string'
             ? value
@@ -1922,6 +2043,7 @@ function CodeEditorField({
               ? JSON.stringify(value, null, 2)
               : String(value ?? '');
     const [copied, setCopied] = useState(false);
+    const escapeTab = useRef(false);
     const lines = Math.max(4, strValue.split('\n').length);
 
     function handleCopy() {
@@ -1944,25 +2066,33 @@ function CodeEditorField({
                     className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
                 >
                     {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                    <span>{copied ? 'Copied' : 'Copy'}</span>
+                    <span>{copied ? t('copied') : t('copy')}</span>
                 </button>
             </div>
-            <div className="flex font-mono text-xs">
+            <div className="flex font-mono text-xs" dir="ltr">
                 <div
                     aria-hidden="true"
-                    className="select-none border-e border-slate-800 bg-slate-900/60 px-2.5 py-2.5 text-end leading-5 text-slate-500"
+                    className="select-none border-e border-slate-800 bg-slate-900/60 px-2.5 py-2.5 text-end leading-5 text-slate-500 dark:text-slate-400"
                 >
                     {Array.from({ length: lines }, (_, i) => (
                         <div key={i}>{i + 1}</div>
                     ))}
                 </div>
-                <textarea
+                <textarea id={id} aria-labelledby={labelId}
                     rows={Math.min(14, Math.max(5, lines))}
                     spellCheck={false}
+                    onBlur={() => { escapeTab.current = false; }}
                     value={strValue}
-                    onChange={(e) => onChange(e.target.value)}
+                    onChange={(e) => { escapeTab.current = false; onChange(e.target.value); }}
                     onKeyDown={(e) => {
-                        if (e.key === 'Tab') {
+                        if (e.key === 'Escape') {
+                            if (escapeTab.current) return;
+                            escapeTab.current = true;
+                            e.preventDefault();
+                            e.stopPropagation();
+                        } else if (e.key === 'Tab' && (e.shiftKey || escapeTab.current)) {
+                            escapeTab.current = false;
+                        } else if (e.key === 'Tab') {
                             e.preventDefault();
                             const el = e.currentTarget;
                             const start = el.selectionStart;
@@ -1972,9 +2102,11 @@ function CodeEditorField({
                             window.setTimeout(() => {
                                 el.selectionStart = el.selectionEnd = start + 2;
                             }, 0);
+                        } else {
+                            escapeTab.current = false;
                         }
                     }}
-                    className="w-full resize-y bg-transparent px-3 py-2.5 leading-5 text-emerald-300 focus:outline-none"
+                    className="w-full resize-y bg-transparent px-3 py-2.5 leading-5 text-emerald-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500"
                 />
             </div>
         </div>
@@ -1982,12 +2114,16 @@ function CodeEditorField({
 }
 
 function BuilderField({
+    id,
+    labelId,
     field,
     value,
     onChange,
     t,
     tLabel,
 }: {
+    id?: string;
+    labelId?: string;
     field: SchemaField;
     value: unknown;
     onChange: (items: BuilderItem[]) => void;
@@ -2033,10 +2169,10 @@ function BuilderField({
     }
 
     return (
-        <div className="space-y-3">
+        <div id={id} role="group" aria-labelledby={labelId} className="space-y-3">
             {items.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/60 px-4 py-6 text-center text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-400">
-                    No blocks added yet. Choose a block type below to start building.
+                    {t('builderEmpty')}
                 </div>
             ) : (
                 <div className="space-y-2.5">
@@ -2057,14 +2193,14 @@ function BuilderField({
                                         className="flex items-center gap-2 text-start text-xs font-semibold text-slate-700 dark:text-slate-200"
                                     >
                                         {isCollapsed ? (
-                                            <ChevronRight className="h-3.5 w-3.5 text-slate-400 rtl:rotate-180" />
+                                            <ChevronRight className="h-3.5 w-3.5 text-slate-500 rtl:rotate-180 dark:text-slate-400" />
                                         ) : (
-                                            <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                                            <ChevronDown className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
                                         )}
                                         <span className="rounded bg-cyan-50 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-cyan-700 uppercase dark:bg-cyan-950/60 dark:text-cyan-300">
                                             {def ? tLabel(def.label) : item.type}
                                         </span>
-                                        <span className="text-[11px] font-normal text-slate-400">#{idx + 1}</span>
+                                        <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">#{idx + 1}</span>
                                     </button>
                                     <div className="flex items-center gap-1">
                                         <button
@@ -2072,7 +2208,7 @@ function BuilderField({
                                             title={t('moveUp')}
                                             disabled={idx === 0}
                                             onClick={() => moveBlock(idx, -1)}
-                                            className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 disabled:opacity-30 dark:hover:bg-slate-800"
+                                            className="rounded-md p-1 text-slate-500 hover:bg-slate-200/70 hover:text-slate-700 disabled:opacity-30 dark:hover:bg-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                                         >
                                             <ArrowUp className="h-3.5 w-3.5" />
                                         </button>
@@ -2081,7 +2217,7 @@ function BuilderField({
                                             title={t('moveDown')}
                                             disabled={idx === items.length - 1}
                                             onClick={() => moveBlock(idx, 1)}
-                                            className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 disabled:opacity-30 dark:hover:bg-slate-800"
+                                            className="rounded-md p-1 text-slate-500 hover:bg-slate-200/70 hover:text-slate-700 disabled:opacity-30 dark:hover:bg-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                                         >
                                             <ArrowDown className="h-3.5 w-3.5" />
                                         </button>
@@ -2089,7 +2225,7 @@ function BuilderField({
                                             type="button"
                                             title={t('removeItem')}
                                             onClick={() => removeBlock(idx)}
-                                            className="rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60"
+                                            className="rounded-md p-1 text-slate-500 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:text-slate-400"
                                         >
                                             <Trash2 className="h-3.5 w-3.5" />
                                         </button>
@@ -2106,10 +2242,11 @@ function BuilderField({
                                                 </label>
                                                 {bf.type === 'select' ? (
                                                     <select
+                                                        aria-label={`${tLabel(field.label)} ${idx + 1} ${tLabel(bf.label)}`}
                                                         required={bf.required}
                                                         value={String(item.data[bf.name] ?? '')}
                                                         onChange={(e) => updateBlockField(idx, bf.name, e.target.value)}
-                                                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-cyan-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                                                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-cyan-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:border-slate-700 dark:bg-slate-800 placeholder:text-slate-500 dark:placeholder:text-slate-400"
                                                     >
                                                         {(bf.options ?? []).map((opt) => (
                                                             <option key={opt.value} value={opt.value}>
@@ -2119,28 +2256,31 @@ function BuilderField({
                                                     </select>
                                                 ) : bf.type === 'textarea' ? (
                                                     <textarea
+                                                        aria-label={`${tLabel(field.label)} ${idx + 1} ${tLabel(bf.label)}`}
                                                         rows={2}
                                                         required={bf.required}
                                                         placeholder={bf.placeholder}
                                                         value={String(item.data[bf.name] ?? '')}
                                                         onChange={(e) => updateBlockField(idx, bf.name, e.target.value)}
-                                                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-cyan-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                                                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-cyan-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:border-slate-700 dark:bg-slate-800 placeholder:text-slate-500 dark:placeholder:text-slate-400"
                                                     />
                                                 ) : bf.type === 'checkbox' || bf.type === 'toggle' ? (
                                                     <input
+                                                        aria-label={`${tLabel(field.label)} ${idx + 1} ${tLabel(bf.label)}`}
                                                         type="checkbox"
                                                         checked={parseBoolValue(item.data[bf.name])}
                                                         onChange={(e) => updateBlockField(idx, bf.name, e.target.checked)}
-                                                        className="h-4 w-4 rounded border-slate-300 text-cyan-600"
+                                                        className="h-4 w-4 rounded border-slate-300 text-cyan-700 dark:text-cyan-400"
                                                     />
                                                 ) : (
                                                     <input
+                                                        aria-label={`${tLabel(field.label)} ${idx + 1} ${tLabel(bf.label)}`}
                                                         type={bf.type === 'number' || bf.type === 'date' ? bf.type : 'text'}
                                                         required={bf.required}
                                                         placeholder={bf.placeholder}
                                                         value={String(item.data[bf.name] ?? '')}
                                                         onChange={(e) => updateBlockField(idx, bf.name, e.target.value)}
-                                                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-cyan-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                                                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-cyan-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:border-slate-700 dark:bg-slate-800 placeholder:text-slate-500 dark:placeholder:text-slate-400"
                                                     />
                                                 )}
                                             </div>
@@ -2171,18 +2311,24 @@ function BuilderField({
 }
 
 function RepeaterField({
+    id,
+    labelId,
     field,
     value,
     onChange,
     t,
     tLabel,
 }: {
+    id?: string;
+    labelId?: string;
     field: SchemaField;
     value: unknown;
     onChange: (items: Record<string, unknown>[]) => void;
     t: (key: string, vars?: Record<string, string | number>) => string;
     tLabel: (enText: string) => string;
 }) {
+    const fmt = useFormat();
+    const formatMoney = (n: number) => fmt.money(Number.isFinite(n) ? Math.round(n) : 0, field.currency || 'USD');
     const subFields = field.sub_fields ?? [];
     const items = useMemo(() => parseRepeaterItems(value), [value]);
 
@@ -2241,7 +2387,7 @@ function RepeaterField({
 
     if (field.compact) {
         return (
-            <div className="overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900/70">
+            <div id={id} role="group" aria-labelledby={labelId} className="overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900/70">
                 <div className="overflow-x-auto">
                     <table className="w-full border-collapse text-start text-xs">
                         <thead>
@@ -2268,7 +2414,7 @@ function RepeaterField({
                                 <tr>
                                     <td
                                         colSpan={subFields.length + (hasPricingCalc ? 3 : 2)}
-                                        className="px-3 py-4 text-center text-xs text-slate-400 dark:text-slate-500"
+                                        className="px-3 py-4 text-center text-xs text-slate-500 dark:text-slate-400"
                                     >
                                         {t('repeaterEmpty')}
                                     </td>
@@ -2283,17 +2429,18 @@ function RepeaterField({
                                             key={idx}
                                             className="group transition hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
                                         >
-                                            <td className="px-2 py-1 text-center font-mono text-[11px] text-slate-400">
+                                            <td className="px-2 py-1 text-center font-mono text-[11px] text-slate-500 dark:text-slate-400">
                                                 {idx + 1}
                                             </td>
                                             {subFields.map((sf) => (
                                                 <td key={sf.name} className="px-1 py-1">
                                                     {sf.type === 'select' ? (
                                                         <select
+                                                            aria-label={`${tLabel(field.label)} ${idx + 1} ${tLabel(sf.label)}`}
                                                             required={sf.required}
                                                             value={String(row[sf.name] ?? '')}
                                                             onChange={(e) => updateRow(idx, sf.name, e.target.value)}
-                                                            className="h-7 w-full rounded border border-transparent bg-transparent px-1.5 text-xs hover:border-slate-200 focus:border-cyan-500 focus:bg-white focus:outline-none dark:hover:border-slate-700 dark:focus:bg-slate-800"
+                                                            className="h-7 w-full rounded border border-transparent bg-transparent px-1.5 text-xs hover:border-slate-200 focus:border-cyan-500 focus:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:hover:border-slate-700 dark:focus:bg-slate-800 placeholder:text-slate-500 dark:placeholder:text-slate-400"
                                                         >
                                                             {(sf.options ?? []).map((opt) => (
                                                                 <option key={opt.value} value={opt.value}>
@@ -2304,16 +2451,18 @@ function RepeaterField({
                                                     ) : sf.type === 'checkbox' || sf.type === 'toggle' ? (
                                                         <div className="flex justify-center">
                                                             <input
+                                                                aria-label={`${tLabel(field.label)} ${idx + 1} ${tLabel(sf.label)}`}
                                                                 type="checkbox"
                                                                 checked={parseBoolValue(row[sf.name])}
                                                                 onChange={(e) =>
                                                                     updateRow(idx, sf.name, e.target.checked)
                                                                 }
-                                                                className="h-3.5 w-3.5 rounded border-slate-300 text-cyan-600 focus:ring-cyan-500"
+                                                                className="h-3.5 w-3.5 rounded border-slate-300 text-cyan-700 focus:ring-cyan-500 dark:text-cyan-400 placeholder:text-slate-500 dark:placeholder:text-slate-400"
                                                             />
                                                         </div>
                                                     ) : (
                                                         <input
+                                                            aria-label={`${tLabel(field.label)} ${idx + 1} ${tLabel(sf.label)}`}
                                                             type={
                                                                 sf.type === 'number' ||
                                                                 sf.type === 'date' ||
@@ -2325,7 +2474,7 @@ function RepeaterField({
                                                             placeholder={sf.placeholder}
                                                             value={String(row[sf.name] ?? '')}
                                                             onChange={(e) => updateRow(idx, sf.name, e.target.value)}
-                                                            className={`h-7 w-full rounded border border-transparent bg-transparent px-1.5 text-xs hover:border-slate-200 focus:border-cyan-500 focus:bg-white focus:outline-none dark:hover:border-slate-700 dark:focus:bg-slate-800 ${
+                                                            className={`h-7 w-full rounded border border-transparent bg-transparent px-1.5 text-xs hover:border-slate-200 focus:border-cyan-500 focus:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:hover:border-slate-700 dark:focus:bg-slate-800 ${
                                                                 sf.type === 'number' ? 'text-end tabular-nums' : ''
                                                             }`}
                                                         />
@@ -2334,7 +2483,7 @@ function RepeaterField({
                                             ))}
                                             {hasPricingCalc && (
                                                 <td className="px-2 py-1 text-end font-semibold text-slate-700 tabular-nums dark:text-slate-200">
-                                                    {formatUSD(rowSubtotal)}
+                                                    {formatMoney(rowSubtotal)}
                                                 </td>
                                             )}
                                             <td className="px-1.5 py-1 text-end">
@@ -2344,7 +2493,7 @@ function RepeaterField({
                                                         title={t('moveUp')}
                                                         disabled={idx === 0}
                                                         onClick={() => moveRow(idx, -1)}
-                                                        className="rounded p-1 text-slate-400 transition hover:bg-slate-200/70 hover:text-slate-700 disabled:opacity-25 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+                                                        className="rounded p-1 text-slate-500 transition hover:bg-slate-200/70 hover:text-slate-700 disabled:opacity-25 dark:hover:bg-slate-700 dark:hover:text-slate-200 dark:text-slate-400"
                                                     >
                                                         <ArrowUp className="h-3 w-3" />
                                                     </button>
@@ -2353,7 +2502,7 @@ function RepeaterField({
                                                         title={t('moveDown')}
                                                         disabled={idx === items.length - 1}
                                                         onClick={() => moveRow(idx, 1)}
-                                                        className="rounded p-1 text-slate-400 transition hover:bg-slate-200/70 hover:text-slate-700 disabled:opacity-25 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+                                                        className="rounded p-1 text-slate-500 transition hover:bg-slate-200/70 hover:text-slate-700 disabled:opacity-25 dark:hover:bg-slate-700 dark:hover:text-slate-200 dark:text-slate-400"
                                                     >
                                                         <ArrowDown className="h-3 w-3" />
                                                     </button>
@@ -2361,7 +2510,7 @@ function RepeaterField({
                                                         type="button"
                                                         title={t('removeItem')}
                                                         onClick={() => removeRow(idx)}
-                                                        className="rounded p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400"
+                                                        className="rounded p-1 text-slate-500 transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400 dark:text-slate-400"
                                                     >
                                                         <Trash2 className="h-3 w-3" />
                                                     </button>
@@ -2389,7 +2538,7 @@ function RepeaterField({
                                 {t('repeaterTotal')}:
                             </span>
                             <span className="font-bold text-emerald-700 tabular-nums dark:text-emerald-300">
-                                {formatUSD(totalAmount)}
+                                {formatMoney(totalAmount)}
                             </span>
                         </div>
                     )}
@@ -2399,7 +2548,7 @@ function RepeaterField({
     }
 
     return (
-        <div className="space-y-3">
+        <div id={id} role="group" aria-labelledby={labelId} className="space-y-3">
             {items.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/60 px-4 py-6 text-center text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-400">
                     {t('repeaterEmpty')}
@@ -2425,7 +2574,7 @@ function RepeaterField({
                                             <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                                                 {t('repeaterSubtotal')}:{' '}
                                                 <span className="font-semibold text-slate-700 tabular-nums dark:text-slate-200">
-                                                    {formatUSD(rowSubtotal)}
+                                                    {formatMoney(rowSubtotal)}
                                                 </span>
                                             </span>
                                         )}
@@ -2436,7 +2585,7 @@ function RepeaterField({
                                             title={t('moveUp')}
                                             disabled={idx === 0}
                                             onClick={() => moveRow(idx, -1)}
-                                            className="rounded-md p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                                            className="rounded-md p-1 text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30 dark:hover:bg-slate-800 dark:hover:text-slate-200 dark:text-slate-400"
                                         >
                                             <ArrowUp className="h-3.5 w-3.5" />
                                         </button>
@@ -2445,7 +2594,7 @@ function RepeaterField({
                                             title={t('moveDown')}
                                             disabled={idx === items.length - 1}
                                             onClick={() => moveRow(idx, 1)}
-                                            className="rounded-md p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                                            className="rounded-md p-1 text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30 dark:hover:bg-slate-800 dark:hover:text-slate-200 dark:text-slate-400"
                                         >
                                             <ArrowDown className="h-3.5 w-3.5" />
                                         </button>
@@ -2453,7 +2602,7 @@ function RepeaterField({
                                             type="button"
                                             title={t('removeItem')}
                                             onClick={() => removeRow(idx)}
-                                            className="rounded-md p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400"
+                                            className="rounded-md p-1 text-slate-500 transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400 dark:text-slate-400"
                                         >
                                             <Trash2 className="h-3.5 w-3.5" />
                                         </button>
@@ -2469,10 +2618,11 @@ function RepeaterField({
                                             </label>
                                             {sf.type === 'select' ? (
                                                 <select
+                                                    aria-label={`${tLabel(field.label)} ${idx + 1} ${tLabel(sf.label)}`}
                                                     required={sf.required}
                                                     value={String(row[sf.name] ?? '')}
                                                     onChange={(e) => updateRow(idx, sf.name, e.target.value)}
-                                                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-cyan-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                                                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-cyan-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:border-slate-700 dark:bg-slate-800 placeholder:text-slate-500 dark:placeholder:text-slate-400"
                                                 >
                                                     {(sf.options ?? []).map((opt) => (
                                                         <option key={opt.value} value={opt.value}>
@@ -2483,21 +2633,23 @@ function RepeaterField({
                                             ) : sf.type === 'checkbox' || sf.type === 'toggle' ? (
                                                 <label className="inline-flex cursor-pointer items-center gap-2 py-1 text-xs text-slate-700 dark:text-slate-300">
                                                     <input
+                                                        aria-label={`${tLabel(field.label)} ${idx + 1} ${tLabel(sf.label)}`}
                                                         type="checkbox"
                                                         checked={parseBoolValue(row[sf.name])}
                                                         onChange={(e) => updateRow(idx, sf.name, e.target.checked)}
-                                                        className="h-4 w-4 rounded border-slate-300 text-cyan-600 focus:ring-cyan-500"
+                                                        className="h-4 w-4 rounded border-slate-300 text-cyan-700 focus:ring-cyan-500 dark:text-cyan-400 placeholder:text-slate-500 dark:placeholder:text-slate-400"
                                                     />
-                                                    <span>{parseBoolValue(row[sf.name]) ? 'Yes' : 'No'}</span>
+                                                    <span>{parseBoolValue(row[sf.name]) ? t('yes') : t('no')}</span>
                                                 </label>
                                             ) : (
                                                 <input
+                                                    aria-label={`${tLabel(field.label)} ${idx + 1} ${tLabel(sf.label)}`}
                                                     type={sf.type === 'number' || sf.type === 'date' || sf.type === 'email' ? sf.type : 'text'}
                                                     required={sf.required}
                                                     placeholder={sf.placeholder}
                                                     value={String(row[sf.name] ?? '')}
                                                     onChange={(e) => updateRow(idx, sf.name, e.target.value)}
-                                                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-cyan-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                                                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-cyan-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:border-slate-700 dark:bg-slate-800 placeholder:text-slate-500 dark:placeholder:text-slate-400"
                                                 />
                                             )}
                                         </div>
@@ -2525,7 +2677,7 @@ function RepeaterField({
                             {t('repeaterTotal')}
                         </span>
                         <span className="font-bold text-emerald-800 tabular-nums dark:text-emerald-200">
-                            {formatUSD(totalAmount)}
+                            {formatMoney(totalAmount)}
                         </span>
                     </div>
                 )}
@@ -2533,6 +2685,17 @@ function RepeaterField({
         </div>
     );
 }
+
+// ScreenContext says which screen a form is on, so that a new option made from
+// it is allowed by the right permission: the page that creates a record, or the
+// page (or modal) that edits one.
+export const ScreenContext = createContext<'create' | 'edit' | undefined>(undefined);
+
+// SectionSaveContext is given by the edit page: it saves the section whose
+// button was pressed (key of the section being saved while it runs). The create
+// page gives none, so a section's save button is not drawn there.
+export type SectionSave = { saving: string | null; save: (node: SchemaNode) => void };
+export const SectionSaveContext = createContext<SectionSave | undefined>(undefined);
 
 function CreateOptionModal({
     field,
@@ -2553,6 +2716,8 @@ function CreateOptionModal({
     onCreated: (opt: SchemaOption) => void;
     onClose: () => void;
 }) {
+    const dialogTitleId = useId();
+    const dialogRef = useDialogFocus(true, onClose);
     const formNodes = field.create_option_form ?? [];
     const [values, setValues] = useState<Record<string, unknown>>(() => {
         const init: Record<string, unknown> = {};
@@ -2564,6 +2729,9 @@ function CreateOptionModal({
     const [errors, setErrors] = useState<Record<string, string>>({});
     const [submitting, setSubmitting] = useState(false);
 
+    // The server allows a new option from the screen that asks: the create page needs Create, the edit page Update.
+    const screen = useContext(ScreenContext);
+
     async function handleSubmit() {
         setSubmitting(true);
         setErrors({});
@@ -2571,7 +2739,7 @@ function CreateOptionModal({
             const resp = await fetch(`${prefix}/${resourceSlug}/_api/options/${field.name}/create`, {
                 method: 'POST',
                 headers: asakaHeaders(true),
-                body: JSON.stringify(values),
+                body: JSON.stringify({ ...values, ...(screen ? { _screen: screen } : {}) }),
             });
             if (resp.status === 422) {
                 const body = (await resp.json()) as { errors?: Record<string, string> };
@@ -2580,7 +2748,7 @@ function CreateOptionModal({
                 return;
             }
             if (!resp.ok) {
-                setErrors({ _form: 'Failed to create option.' });
+                setErrors({ _form: t('createOptionFailed') });
                 setSubmitting(false);
                 return;
             }
@@ -2593,7 +2761,7 @@ function CreateOptionModal({
             }
             onClose();
         } catch {
-            setErrors({ _form: 'Request failed. Please try again.' });
+            setErrors({ _form: t('bulkRequestFailed') });
         } finally {
             setSubmitting(false);
         }
@@ -2609,16 +2777,17 @@ function CreateOptionModal({
         >
             <div
                 onClick={(e) => e.stopPropagation()}
+                ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={dialogTitleId} tabIndex={-1}
                 className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
             >
                 <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    <h3 id={dialogTitleId} className="text-sm font-bold text-slate-900 dark:text-slate-100">
                         {t('newRecord', { label: tLabel(field.label) })}
                     </h3>
                     <button
-                        type="button"
+                        aria-label={t('close')} type="button"
                         onClick={onClose}
-                        className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
+                        className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                     >
                         <X className="h-4 w-4" />
                     </button>
@@ -2653,7 +2822,7 @@ function CreateOptionModal({
                         type="button"
                         disabled={submitting}
                         onClick={() => void handleSubmit()}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-cyan-800 disabled:opacity-50"
                     >
                         {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                         {submitting ? t('saving') : t('saveChanges')}
@@ -2662,6 +2831,10 @@ function CreateOptionModal({
             </div>
         </div>
     );
+}
+
+function schemaKey(node: SchemaNode, fallback: string): string {
+    return node.children?.[0]?.label ? node.children[0].label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') : fallback;
 }
 
 function TabsNodeView({
@@ -2685,34 +2858,36 @@ function TabsNodeView({
     const activeTab = visibleTabs[safeIdx];
 
     return (
-        <div className="space-y-4">
-            <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 dark:border-slate-800">
+        <div data-asaka-tabs={schemaKey(node, 'tabs')} className="space-y-4">
+            <div role="group" className="flex flex-wrap items-center gap-1 border-b border-slate-200 dark:border-slate-800">
                 {visibleTabs.map((tab, idx) => {
                     const isActive = idx === safeIdx;
                     const hasErr = nodeHasError(tab, formErrors);
                     return (
                         <button
                             key={tab.label || `tab-${idx}`}
+                            data-asaka-tab={node.children?.indexOf(tab)}
                             type="button"
+                            aria-pressed={isActive}
                             onClick={() => setActiveIdx(idx)}
-                            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition ${
+                            className={`focus-visible:ring-2 focus-visible:ring-cyan-500 inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition ${
                                 isActive
                                     ? 'border-cyan-600 text-cyan-700 dark:text-cyan-300'
                                     : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                             }`}
                         >
-                            <span>{tLabel(tab.label || `Tab ${idx + 1}`)}</span>
+                            <span>{tLabel(tab.label || t('tabNumber', { n: idx + 1 }))}</span>
                             {hasErr && (
                                 <span
                                     className="h-1.5 w-1.5 rounded-full bg-rose-500"
-                                    aria-label="Validation error"
+                                    aria-label={t('validationError')}
                                 />
                             )}
                         </button>
                     );
                 })}
             </div>
-            <div className="space-y-4">
+            <div data-asaka-tab-panel={node.children?.indexOf(activeTab)} className="space-y-4">
                 {(activeTab.children ?? []).map((child, idx) => (
                     <SchemaNodeView
                         key={child.field?.name || child.label || `tab-child-${idx}`}
@@ -2743,6 +2918,7 @@ function FieldNodeView({
     prefix = '/admin',
     resourceSlug,
 }: Omit<InternalRendererProps, 'nodes'> & { field: SchemaField }) {
+    const fieldId = useId();
     const [extraOptions, setExtraOptions] = useState<SchemaOption[]>([]);
     const [createModalOpen, setCreateModalOpen] = useState(false);
 
@@ -2769,21 +2945,27 @@ function FieldNodeView({
             ? `${prefix}/${resourceSlug}/_api/options/${field.name}`
             : undefined;
     const selfLabeled = field.type === 'checkbox' || field.type === 'toggle';
+    const LabelTag = ['checkbox_list', 'radio', 'toggle_buttons', 'rich_editor', 'key_value', 'builder', 'repeater', 'custom'].includes(field.type) ? 'div' : 'label';
 
     const CustomComp =
         field.type === 'custom' && field.custom_component ? getAsakaField(field.custom_component) : undefined;
 
     return (
-        <div className={field.span_full ? 'col-span-full' : ''}>
+        <div data-asaka-field={field.name} className={field.span_full ? 'col-span-full' : ''}>
             {!selfLabeled && (
-                <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    {tLabel(field.label)}
+                <LabelTag id={`${fieldId}-label`} htmlFor={LabelTag === 'label' ? fieldId : undefined} className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    <bdi>{tLabel(field.label)}</bdi>
                     {field.required && <span className="ms-1 text-rose-500">*</span>}
-                </label>
+                    {field.not_editable && (
+                        <span className="ms-2 text-[10px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">{t('readOnlyField')}</span>
+                    )}
+                </LabelTag>
             )}
 
+            <fieldset disabled={field.not_editable || field.disabled} className={`m-0 min-w-0 border-0 p-0 ${field.not_editable ? 'opacity-70' : ''}`}>
             {field.type === 'checkbox' ? (
                 <CheckboxField
+                    id={fieldId} labelId={`${fieldId}-label`}
                     field={field}
                     checked={parseBoolValue(formValues[field.name])}
                     onChange={(val) => onChange(field.name, val)}
@@ -2791,6 +2973,7 @@ function FieldNodeView({
                 />
             ) : field.type === 'toggle' ? (
                 <ToggleField
+                    id={fieldId} labelId={`${fieldId}-label`}
                     field={field}
                     checked={parseBoolValue(formValues[field.name])}
                     onChange={(val) => onChange(field.name, val)}
@@ -2798,6 +2981,7 @@ function FieldNodeView({
                 />
             ) : field.type === 'checkbox_list' ? (
                 <CheckboxListField
+                    id={fieldId} labelId={`${fieldId}-label`}
                     field={field}
                     value={formValues[field.name]}
                     onChange={(vals) => onChange(field.name, vals)}
@@ -2805,6 +2989,7 @@ function FieldNodeView({
                 />
             ) : field.type === 'radio' ? (
                 <RadioField
+                    id={fieldId} labelId={`${fieldId}-label`}
                     field={field}
                     value={String(formValues[field.name] ?? '')}
                     onChange={(val) => onChange(field.name, val)}
@@ -2812,6 +2997,7 @@ function FieldNodeView({
                 />
             ) : field.type === 'toggle_buttons' ? (
                 <ToggleButtonsField
+                    id={fieldId} labelId={`${fieldId}-label`}
                     field={field}
                     value={formValues[field.name]}
                     onChange={(val) => onChange(field.name, val)}
@@ -2819,17 +3005,20 @@ function FieldNodeView({
                 />
             ) : field.type === 'slider' ? (
                 <SliderField
+                    id={fieldId} labelId={`${fieldId}-label`}
                     field={field}
                     value={formValues[field.name]}
                     onChange={(val) => onChange(field.name, val)}
                 />
             ) : field.type === 'color' ? (
                 <ColorPickerField
+                    id={fieldId} labelId={`${fieldId}-label`}
                     value={String(formValues[field.name] ?? '#06b6d4')}
                     onChange={(val) => onChange(field.name, val)}
                 />
             ) : field.type === 'file_upload' ? (
                 <FileUploadField
+                    id={fieldId} labelId={`${fieldId}-label`}
                     field={field}
                     value={formValues[field.name]}
                     onChange={(val) => onChange(field.name, val)}
@@ -2837,17 +3026,20 @@ function FieldNodeView({
                 />
             ) : field.type === 'rich_editor' ? (
                 <RichEditorField
+                    id={fieldId} labelId={`${fieldId}-label`}
                     value={String(formValues[field.name] ?? '')}
                     onChange={(html) => onChange(field.name, html)}
                 />
             ) : field.type === 'markdown_editor' ? (
                 <MarkdownEditorField
+                    id={fieldId} labelId={`${fieldId}-label`}
                     field={field}
                     value={String(formValues[field.name] ?? '')}
                     onChange={(val) => onChange(field.name, val)}
                 />
             ) : field.type === 'builder' ? (
                 <BuilderField
+                    id={fieldId} labelId={`${fieldId}-label`}
                     field={field}
                     value={formValues[field.name]}
                     onChange={(items) => onChange(field.name, items)}
@@ -2856,24 +3048,28 @@ function FieldNodeView({
                 />
             ) : field.type === 'tags' ? (
                 <TagsInputField
+                    id={fieldId} labelId={`${fieldId}-label`}
                     field={field}
                     value={formValues[field.name]}
                     onChange={(tags) => onChange(field.name, tags)}
                 />
             ) : field.type === 'key_value' ? (
                 <KeyValueField
+                    id={fieldId} labelId={`${fieldId}-label`}
                     field={field}
                     value={formValues[field.name]}
                     onChange={(obj) => onChange(field.name, obj)}
                 />
             ) : field.type === 'code_editor' ? (
                 <CodeEditorField
+                    id={fieldId} labelId={`${fieldId}-label`}
                     field={field}
                     value={formValues[field.name]}
                     onChange={(val) => onChange(field.name, val)}
                 />
             ) : field.type === 'repeater' ? (
                 <RepeaterField
+                    id={fieldId} labelId={`${fieldId}-label`}
                     field={field}
                     value={formValues[field.name]}
                     onChange={(items) => onChange(field.name, items)}
@@ -2883,6 +3079,7 @@ function FieldNodeView({
             ) : field.type === 'custom' ? (
                 CustomComp ? (
                     <CustomComp
+                        id={fieldId} labelId={`${fieldId}-label`}
                         field={field}
                         value={formValues[field.name]}
                         onChange={(val) => onChange(field.name, val)}
@@ -2893,8 +3090,7 @@ function FieldNodeView({
                     />
                 ) : (
                     <div className="rounded-lg border border-dashed border-amber-300 bg-amber-50/70 px-3 py-2 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
-                        Custom field component <code>{field.custom_component || '(unset)'}</code> is not registered. Call{' '}
-                        <code>registerAsakaField(...)</code>.
+                        {t('customFieldMissing', { name: field.custom_component || '(unset)' })}
                     </div>
                 )
             ) : field.type === 'select' || field.type === 'belongs_to' ? (
@@ -2902,6 +3098,7 @@ function FieldNodeView({
                     <div className={canCreateOption ? 'min-w-0 flex-1' : undefined}>
                         {field.multiple ? (
                             <MultiSelectField
+                                id={fieldId} labelId={`${fieldId}-label`}
                                 field={field}
                                 options={selectOptions}
                                 value={formValues[field.name]}
@@ -2911,6 +3108,7 @@ function FieldNodeView({
                             />
                         ) : field.searchable || asyncEndpoint ? (
                             <SearchableSelect
+                                id={fieldId} labelId={`${fieldId}-label`}
                                 field={field}
                                 options={selectOptions}
                                 value={String(formValues[field.name] ?? '')}
@@ -2921,10 +3119,13 @@ function FieldNodeView({
                             />
                         ) : (
                             <select
+                                id={fieldId}
+                    name={field.name}
+                    aria-invalid={formErrors[field.name] ? true : undefined}
                                 required={field.required}
                                 value={String(formValues[field.name] ?? '')}
                                 onChange={(e) => onChange(field.name, e.target.value)}
-                                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-cyan-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-cyan-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:border-slate-700 dark:bg-slate-800 placeholder:text-slate-500 dark:placeholder:text-slate-400"
                             >
                                 {field.type === 'belongs_to' && (
                                     <option value="">
@@ -2974,47 +3175,71 @@ function FieldNodeView({
                 </div>
             ) : field.type === 'textarea' ? (
                 <textarea
+                    id={fieldId}
+                    name={field.name}
+                    aria-invalid={formErrors[field.name] ? true : undefined}
+                    readOnly={field.read_only}
                     rows={3}
+                    minLength={field.min}
+                    maxLength={field.max}
                     required={field.required}
                     value={String(formValues[field.name] ?? '')}
                     placeholder={field.placeholder}
                     onChange={(e) => onChange(field.name, e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-cyan-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-cyan-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:border-slate-700 dark:bg-slate-800 placeholder:text-slate-500 dark:placeholder:text-slate-400"
                 />
             ) : field.type === 'password' ? (
                 <PasswordInputField
+                    invalid={Boolean(formErrors[field.name])}
+                    id={fieldId}
                     field={field}
                     value={String(formValues[field.name] ?? '')}
                     onChange={(val) => onChange(field.name, val)}
                 />
             ) : field.type === 'datetime' ? (
                 <input
+                    id={fieldId}
+                    name={field.name}
+                    aria-invalid={formErrors[field.name] ? true : undefined}
+                    readOnly={field.read_only}
                     type="datetime-local"
                     required={field.required}
                     value={normalizeDateTimeLocal(formValues[field.name])}
                     onChange={(e) => onChange(field.name, e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-cyan-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-cyan-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:border-slate-700 dark:bg-slate-800 placeholder:text-slate-500 dark:placeholder:text-slate-400"
                 />
             ) : (
                 <input
+                    id={fieldId}
+                    name={field.name}
+                    aria-invalid={formErrors[field.name] ? true : undefined}
+                    readOnly={field.read_only}
                     type={field.type}
+                    dir={field.type === 'email' || field.type === 'url' || field.type === 'tel' ? 'ltr' : undefined}
                     required={field.required}
-                    min={field.min}
-                    max={field.max}
+                    min={field.type === 'number' ? field.min : undefined}
+                    max={field.type === 'number' ? field.max : undefined}
+                    minLength={['text', 'email', 'url', 'tel'].includes(field.type) ? field.min : undefined}
+                    maxLength={['text', 'email', 'url', 'tel'].includes(field.type) ? field.max : undefined}
                     step={field.step}
                     placeholder={field.placeholder}
                     value={String(formValues[field.name] ?? '')}
                     onChange={(e) => onChange(field.name, e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-cyan-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-cyan-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:border-slate-700 dark:bg-slate-800 placeholder:text-slate-500 dark:placeholder:text-slate-400"
                 />
             )}
+            </fieldset>
 
             {field.helper_text && !formErrors[field.name] && (
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{field.helper_text}</p>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    <bdi>{field.helper_text}</bdi>
+                </p>
             )}
 
             {formErrors[field.name] && (
-                <p className="mt-1 text-xs text-rose-600">{formErrors[field.name]}</p>
+                <p data-asaka-error={field.name} className="mt-1 text-xs text-rose-600">
+                    <bdi>{tLabel(formErrors[field.name])}</bdi>
+                </p>
             )}
         </div>
     );
@@ -3037,7 +3262,7 @@ function WizardNodeView({
     const current = steps[Math.min(activeStep, steps.length - 1)];
 
     return (
-        <div className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+        <div data-asaka-wizard={schemaKey(node, 'wizard')} className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
             <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50/70 px-4 py-3 dark:border-slate-800 dark:bg-slate-800/40">
                 {steps.map((step, idx) => {
                     const isCurrent = idx === activeStep;
@@ -3049,7 +3274,7 @@ function WizardNodeView({
                             onClick={() => setActiveStep(idx)}
                             className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                                 isCurrent
-                                    ? 'bg-cyan-600 text-white shadow-xs'
+                                    ? 'bg-cyan-700 text-white shadow-xs'
                                     : isDone
                                       ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                                       : 'text-slate-500 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:bg-slate-800'
@@ -3058,14 +3283,16 @@ function WizardNodeView({
                             <span className="flex h-5 w-5 items-center justify-center rounded-full bg-black/10 text-[11px]">
                                 {idx + 1}
                             </span>
-                            {tLabel(step.label || `Step ${idx + 1}`)}
+                            <bdi>{tLabel(step.label || t('stepNumber', { n: idx + 1 }))}</bdi>
                         </button>
                     );
                 })}
             </div>
-            <div className="p-5">
+            <div data-asaka-step={node.children?.indexOf(current)} className="p-5">
                 {current.description && (
-                    <p className="mb-4 text-xs text-slate-500 dark:text-slate-400">{tLabel(current.description)}</p>
+                    <p className="mb-4 text-xs text-slate-500 dark:text-slate-400">
+                        <bdi>{tLabel(current.description)}</bdi>
+                    </p>
                 )}
                 <div className={gridColsClass(current.columns ?? 2)}>
                     {(current.children ?? []).map((child, idx) => (
@@ -3087,22 +3314,24 @@ function WizardNodeView({
             <div className="flex items-center justify-between border-t border-slate-200 px-5 py-3 dark:border-slate-800">
                 <button
                     type="button"
+                    data-asaka-wizard-previous
                     disabled={activeStep === 0}
                     onClick={() => setActiveStep((s) => Math.max(0, s - 1))}
                     className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 disabled:opacity-40 dark:border-slate-700 dark:text-slate-200"
                 >
-                    Previous
+                    {t('previous')}
                 </button>
-                <span className="text-xs text-slate-400">
-                    Step {activeStep + 1} of {steps.length}
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                    {t('stepOf', { step: activeStep + 1, total: steps.length })}
                 </span>
                 <button
                     type="button"
+                    data-asaka-wizard-next
                     disabled={activeStep >= steps.length - 1}
                     onClick={() => setActiveStep((s) => Math.min(steps.length - 1, s + 1))}
-                    className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40 dark:bg-cyan-600"
+                    className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40 dark:bg-cyan-700"
                 >
-                    Next
+                    {t('next')}
                 </button>
             </div>
         </div>
@@ -3121,51 +3350,81 @@ function CollapsibleSectionNodeView({
     resourceSlug,
 }: Omit<InternalRendererProps, 'nodes'> & { node: SchemaNode }) {
     const [collapsed, setCollapsed] = useState(Boolean(node.collapsed));
+    const sectionSave = useContext(SectionSaveContext);
+    const children = (node.children ?? []).filter((child) => evaluateCondition(child.visible_when, formValues));
+    if (children.length === 1 && children[0].kind === 'assistant') {
+        return (
+            <AssistantSectionContext.Provider value={null}>
+                <AssistantChat label={children[0].label} />
+            </AssistantSectionContext.Provider>
+        );
+    }
     return (
         <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 dark:border-slate-800 dark:bg-slate-900/40">
             {(node.label || node.description) && (
                 <div
                     onClick={() => node.collapsible && setCollapsed((c) => !c)}
-                    className={`flex items-center justify-between border-b border-slate-200 pb-2 dark:border-slate-800 ${
+                    className={`focus-visible:ring-2 focus-visible:ring-cyan-500 flex items-center justify-between border-b border-slate-200 pb-2 dark:border-slate-800 ${
                         collapsed ? '' : 'mb-3.5'
                     } ${node.collapsible ? 'cursor-pointer select-none' : ''}`}
                 >
                     <div>
-                        {node.label && (
+                        {(node.label || node.collapsible) && (
                             <h3 className="text-xs font-semibold tracking-wider text-slate-600 uppercase dark:text-slate-300">
-                                {tLabel(node.label)}
+                                {node.collapsible ? (
+                                    <button type="button" aria-expanded={!collapsed}
+                                        onClick={(e) => { e.stopPropagation(); setCollapsed((c) => !c); }}
+                                        className="text-start focus-visible:ring-2 focus-visible:ring-cyan-500">
+                                        <bdi>{tLabel(node.label || node.description || '')}</bdi>
+                                    </button>
+                                ) : <bdi>{tLabel(node.label || '')}</bdi>}
                             </h3>
                         )}
-                        {node.description && (
+                        {node.description && (!node.collapsible || node.label) && (
                             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                                {tLabel(node.description)}
+                                <bdi>{tLabel(node.description)}</bdi>
                             </p>
                         )}
                     </div>
                     {node.collapsible &&
                         (collapsed ? (
-                            <ChevronRight className="h-4 w-4 text-slate-400 rtl:rotate-180" />
+                            <ChevronRight className="h-4 w-4 text-slate-500 rtl:rotate-180 dark:text-slate-400" />
                         ) : (
-                            <ChevronDown className="h-4 w-4 text-slate-400" />
+                            <ChevronDown className="h-4 w-4 text-slate-500 dark:text-slate-400" />
                         ))}
                 </div>
             )}
             {!collapsed && (
-                <div className={gridColsClass(node.columns)}>
-                    {(node.children ?? []).map((child, idx) => (
-                        <SchemaNodeView
-                            key={child.field?.name || child.label || `sec-child-${idx}`}
-                            node={child}
-                            formValues={formValues}
-                            formErrors={formErrors}
-                            relationOptions={relationOptions}
-                            onChange={onChange}
-                            t={t}
-                            tLabel={tLabel}
-                            prefix={prefix}
-                            resourceSlug={resourceSlug}
-                        />
-                    ))}
+                <AssistantSectionContext.Provider value={{ label: node.label }}>
+                    <div className={gridColsClass(node.columns)}>
+                        {children.map((child, idx) => (
+                            <SchemaNodeView
+                                key={child.field?.name || child.label || `sec-child-${idx}`}
+                                node={child}
+                                formValues={formValues}
+                                formErrors={formErrors}
+                                relationOptions={relationOptions}
+                                onChange={onChange}
+                                t={t}
+                                tLabel={tLabel}
+                                prefix={prefix}
+                                resourceSlug={resourceSlug}
+                            />
+                        ))}
+                    </div>
+                </AssistantSectionContext.Provider>
+            )}
+            {!collapsed && sectionSave && node.save_button && node.key && (
+                <div className="mt-4 flex justify-end border-t border-slate-200 pt-3 dark:border-slate-800">
+                    <button
+                        type="button"
+                        disabled={sectionSave.saving !== null}
+                        onClick={() => sectionSave.save(node)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-600 bg-white px-3.5 py-1.5 text-xs font-semibold text-cyan-700 hover:bg-cyan-50 disabled:opacity-50 dark:border-cyan-500 dark:bg-slate-900 dark:text-cyan-300 dark:hover:bg-slate-800"
+                    >
+                        {sectionSave.saving === node.key ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                        {t('saveSection')}
+                    </button>
                 </div>
             )}
         </div>
@@ -3188,6 +3447,8 @@ function SchemaNodeView({
     }
 
     switch (node.kind) {
+        case 'assistant':
+            return <AssistantChat label={node.label} />;
         case 'tabs':
             return (
                 <TabsNodeView
@@ -3258,7 +3519,7 @@ function SchemaNodeView({
                 <fieldset className="col-span-full rounded-xl border border-slate-200 p-4 dark:border-slate-700">
                     {node.label && (
                         <legend className="px-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
-                            {tLabel(node.label)}
+                            <bdi>{tLabel(node.label)}</bdi>
                         </legend>
                     )}
                     <div className={gridColsClass(node.columns ?? 2)}>
@@ -3310,8 +3571,8 @@ function SchemaNodeView({
             };
             return (
                 <div className={`col-span-full rounded-xl border px-4 py-3 text-xs ${toneMap[node.tone || 'info'] ?? toneMap.info}`}>
-                    {node.label && <p className="font-semibold">{tLabel(node.label)}</p>}
-                    {node.content && <p className="mt-0.5 opacity-90">{node.content}</p>}
+                    {node.label && <p className="font-semibold"><bdi>{tLabel(node.label)}</bdi></p>}
+                    {node.content && <p className="mt-0.5 opacity-90"><bdi>{node.content}</bdi></p>}
                 </div>
             );
         }
@@ -3321,10 +3582,10 @@ function SchemaNodeView({
                 <div>
                     {node.label && (
                         <p className="mb-1 text-xs font-semibold text-slate-500 dark:text-slate-400">
-                            {tLabel(node.label)}
+                            <bdi>{tLabel(node.label)}</bdi>
                         </p>
                     )}
-                    <p className="text-sm text-slate-800 dark:text-slate-200">{node.content || '—'}</p>
+                    <p className="text-sm text-slate-800 dark:text-slate-200"><bdi>{node.content || '—'}</bdi></p>
                 </div>
             );
 
@@ -3352,7 +3613,7 @@ function SchemaNodeView({
             if (!node.field) return null;
             return (
                 <FieldNodeView
-                    field={node.field}
+                    field={{ ...node.field, required: node.field.required || Boolean(node.required_when && evaluateCondition(node.required_when, formValues)), disabled: node.field.disabled || Boolean(node.disabled_when && evaluateCondition(node.disabled_when, formValues)) }}
                     formValues={formValues}
                     formErrors={formErrors}
                     relationOptions={relationOptions}
@@ -3383,8 +3644,9 @@ export function SchemaRenderer({
     uploadEndpoint,
 }: RendererProps) {
     const resolvedValues = formValues ?? formData ?? {};
-    const resolvedT = t ?? ((key: string) => key);
-    const resolvedTLabel = tLabel ?? ((label: string) => label);
+    const i18n = useI18n();
+    const resolvedT = t ?? i18n.t;
+    const resolvedTLabel = tLabel ?? i18n.tLabel;
     const resolvedPrefix = uploadEndpoint ? uploadEndpoint.replace(/\/upload$/, '') : prefix;
 
     return (

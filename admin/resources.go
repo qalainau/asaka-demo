@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -12,11 +13,17 @@ import (
 	"github.com/qalainau/asaka/asaka"
 )
 
+// Demo is the panel the app mounts. It is a package-level value so tests can switch its contract on.
+var Demo = NewPanel()
+
 func NewPanel() *asaka.Panel {
 	p := asaka.New("Asaka", "/admin")
 	p.EnableActivityLog = true
 	up := true
 	return p.
+		// A public demo: nobody signs in, so every route is open. Do not copy this to a real app.
+		WithoutAuth().
+		WithContract(asaka.ContractConfig{Enabled: os.Getenv("ASAKA_CONTRACT") == "1", FormScenarios: true}).
 		RegisterWidgets(
 			asaka.StatsWidget("live-velocity", "Live Operations Pulse", func(ctx context.Context, _ map[string]string) ([]asaka.WidgetStat, error) {
 				conn := db.From(ctx)

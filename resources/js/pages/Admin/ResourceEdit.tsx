@@ -1,14 +1,57 @@
 import { Head, Link, router } from '@inertiajs/react';
 import { ArrowLeft, Eye, Loader2, Save, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import ActionModal, { type ActionDef } from '@/components/ActionModal';
 import AdminLayout, { type NavItemDef, type PanelMeta } from '@/components/AdminLayout';
-import type { AsakaNotification } from '@/components/NotificationCenter';
+import { type AsakaNotification, RECORD_SAVED_EVENT, type RecordSaved, watchRecord } from '@/components/NotificationCenter';
 import RelationManagerPanel, { type RelationTabDef } from '@/components/RelationManagerPanel';
-import SchemaRenderer, { type SchemaField, type SchemaNode, type SchemaOption } from '@/components/SchemaRenderer';
+import SchemaRenderer, {
+    collectFieldsFromSchema,
+    ScreenContext,
+    SectionSaveContext,
+    withoutReadOnly,
+    type SchemaField,
+    type SchemaNode,
+    type SchemaOption,
+} from '@/components/SchemaRenderer';
 import WidgetRenderer, { type WidgetPayload } from '@/components/WidgetRenderer';
 import { asakaHeaders } from '@/lib/csrf';
+import { useI18n } from '@/lib/i18n';
+import { LOST_CHANGES_KEY, useUnsavedChanges } from '@/lib/unsaved';
+
+type RecordActionMeta = Record<string, { visible?: boolean; disabled?: boolean; url?: string }>;
+
+type StaleChange = { field: string; label: string; current: unknown };
+
+// section is the section whose save was refused, so that "Save mine anyway" saves that section again.
+type StaleState = { version: string; changed: StaleChange[]; section?: SchemaNode };
+
+// A tab's own id, sent with a save so that the tab ignores the "someone saved" event of its own save.
+function newClientId(): string {
+    return typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
+function sameValue(a: unknown, b: unknown): boolean {
+    return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
+
+// adoptSaved puts what the server stored into the form, but only in a field that still holds
+// what was sent: a character typed while the save was in flight is not overwritten.
+function adoptSaved(data: Record<string, unknown>, saved: Record<string, unknown>, sent: Record<string, unknown>): Record<string, unknown> {
+    const next = { ...data };
+    for (const [name, value] of Object.entries(saved)) {
+        if (!(name in sent) || sameValue(data[name], sent[name])) next[name] = value;
+    }
+    return next;
+}
+
+function showValue(value: unknown, empty: string): string {
+    if (value === null || value === undefined || value === '') return empty;
+    return typeof value === 'object' ? JSON.stringify(value) : String(value);
+}
 
 type ResourceSchemaProp = {
     slug: string;
@@ -19,6 +62,7 @@ type ResourceSchemaProp = {
     fields: SchemaField[];
     form_schema?: SchemaNode[];
     header_actions?: ActionDef[];
+    row_actions?: ActionDef[];
     relations?: RelationTabDef[];
 };
 
@@ -27,6 +71,8 @@ export default function ResourceEdit({
     nav,
     resource,
     record,
+    recordVersion,
+    recordHistory,
     record_meta,
     relation_options = {},
     header_widgets,
@@ -38,18 +84,58 @@ export default function ResourceEdit({
     nav: NavItemDef[];
     resource: ResourceSchemaProp;
     record: Record<string, unknown>;
-    record_meta?: { can_delete?: boolean };
+    recordVersion?: string;
+    recordHistory?: boolean;
+    record_meta?: { can_delete?: boolean; actions?: RecordActionMeta };
     relation_options?: Record<string, SchemaOption[]>;
     header_widgets?: WidgetPayload[];
     footer_widgets?: WidgetPayload[];
     flash?: string | null;
     notifications?: AsakaNotification[] | null;
 }) {
-    const id = Number(record.id);
+    const { t, tLabel } = useI18n();
+    const id = record.id as string | number;
     const [formData, setFormData] = useState<Record<string, unknown>>({ ...record });
+    // The form's values when it opened, and the version that went with them: the
+    // baseline of the unsaved warning, and what a 409 compares to name the fields
+    // that someone else changed. They move only when the form adopts new data (see
+    // below); the recordVersion prop may be newer than the values in the inputs.
+    const [original, setOriginal] = useState<Record<string, unknown>>({ ...record });
+    const [version, setVersion] = useState<string | undefined>(recordVersion);
+    const dirty = useMemo(() => JSON.stringify(formData) !== JSON.stringify(original), [formData, original]);
+    const leave = useUnsavedChanges(dirty, t('unsavedConfirm'));
+    const form = useRef({ formData, original });
+    form.current = { formData, original };
+    const clientId = useRef(newClientId()).current;
+    const [stale, setStale] = useState<StaleState | null>(null);
+    const [remoteSaved, setRemoteSaved] = useState(false);
+
+    // Inertia keeps this component's state when the page reloads its props (a record
+    // action does, and so does a tenant switch). A newer recordVersion with the
+    // inputs untouched is adopted with its record; with the inputs edited it must
+    // not be sent as if the form had seen it: the banner offers to reload instead,
+    // and a save is refused until then.
+    const latest = useRef({ dirty, record });
+    latest.current = { dirty, record };
+    useEffect(() => {
+        if (!recordVersion || recordVersion === version) return;
+        if (latest.current.dirty) {
+            setRemoteSaved(true);
+            return;
+        }
+        setFormData({ ...latest.current.record });
+        setOriginal({ ...latest.current.record });
+        setVersion(recordVersion);
+        setStale(null);
+        setRemoteSaved(false);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [recordVersion]);
     const [dynamicOptions, setDynamicOptions] = useState<Record<string, SchemaOption[]>>(relation_options);
     const [errors, setErrors] = useState<Record<string, string>>({});
     const [saving, setSaving] = useState(false);
+    // The key of the section that is being saved on its own, and the toast that tells it was.
+    const [savingSection, setSavingSection] = useState<string | null>(null);
+    const [sectionToast, setSectionToast] = useState<string | null>(null);
     const [activeAction, setActiveAction] = useState<ActionDef | null>(null);
     const [activeRelIdx, setActiveRelIdx] = useState(0);
 
@@ -85,30 +171,185 @@ export default function ResourceEdit({
         }
     };
 
-    const handleSubmit = async (e: React.FormEvent) => {
-        e.preventDefault();
+    // Another page saved this record while this one is open (the server tells the
+    // notifications stream, which the layout holds, and it tells this page).
+    useEffect(() => {
+        if (!recordVersion) return;
+        const onSaved = (event: Event) => {
+            const saved = (event as CustomEvent<RecordSaved>).detail;
+            if (saved.resource === resource.slug && String(saved.key) === String(id) && saved.client !== clientId) {
+                setRemoteSaved(true);
+            }
+        };
+        window.addEventListener(RECORD_SAVED_EVENT, onSaved);
+        const unwatch = watchRecord(resource.slug, id);
+        return () => {
+            window.removeEventListener(RECORD_SAVED_EVENT, onSaved);
+            unwatch();
+        };
+    }, [resource.slug, id, recordVersion, clientId]);
+
+    const save = async (version: string | undefined) => {
         setSaving(true);
         setErrors({});
         try {
+            const payload: Record<string, unknown> = { ...withoutReadOnly(formData, nodes), _client: clientId };
+            if (version) {
+                payload._version = version;
+                payload._original = original;
+            }
+            // A save that worked answers with a redirect to the list. Following it would repeat the PUT
+            // on the list's URL, so it is not followed: the redirect itself is the success.
             const res = await fetch(`${panel.prefix}/${resource.slug}/${id}`, {
                 method: 'PUT',
                 headers: asakaHeaders(true),
-                body: JSON.stringify(formData),
+                body: JSON.stringify(payload),
+                redirect: 'manual',
             });
+            if (res.status === 409) {
+                const body = await res.json().catch(() => null);
+                if (body?.code === 'stale') {
+                    setStale({ version: body.version, changed: body.changed ?? [] });
+                    setRemoteSaved(false);
+                    return;
+                }
+            }
             if (res.status === 422) {
                 const body = await res.json();
                 setErrors(body.errors ?? {});
-                setSaving(false);
                 return;
             }
+            if (!res.ok && res.type !== 'opaqueredirect') {
+                setErrors({ _form: t('bulkRequestFailedStatus', { status: res.status }) });
+                return;
+            }
+            leave();
             router.visit(`${panel.prefix}/${resource.slug}`);
         } finally {
             setSaving(false);
         }
     };
 
+    // Save one section: only its fields go to the server (with the version of the whole
+    // record). Everything the user typed in the other sections stays as it is, unsaved.
+    const saveSection = async (node: SchemaNode, withVersion: string | undefined = version) => {
+        if (!node.key) return;
+        const editable = withoutReadOnly(formData, node.children);
+        const names = collectFieldsFromSchema(node.children).map((f) => f.name);
+        const values = Object.fromEntries(Object.entries(editable).filter(([name]) => names.includes(name)));
+        setSavingSection(node.key);
+        setSectionToast(null);
+        setStale(null);
+        setErrors({});
+        try {
+            const payload: Record<string, unknown> = { ...values, _section: node.key, _client: clientId };
+            if (withVersion) {
+                payload._version = withVersion;
+                payload._original = original;
+            }
+            const res = await fetch(`${panel.prefix}/${resource.slug}/${id}`, {
+                method: 'PUT',
+                headers: asakaHeaders(true),
+                body: JSON.stringify(payload),
+            });
+            if (res.status === 409) {
+                const body = await res.json().catch(() => null);
+                if (body?.code === 'stale') {
+                    setStale({ version: body.version, changed: body.changed ?? [], section: node });
+                    setRemoteSaved(false);
+                    return;
+                }
+            }
+            if (res.status === 422) {
+                const body = await res.json();
+                setErrors(body.errors ?? {});
+                return;
+            }
+            if (!res.ok) {
+                setErrors({ _form: t('bulkRequestFailed') });
+                return;
+            }
+            const body = (await res.json()) as {
+                version?: string;
+                values?: Record<string, unknown>;
+                record?: Record<string, unknown> | null;
+                out_of_scope?: boolean;
+            };
+            const saved = body.values ?? {};
+            // What the inputs hold now, not when the save started: the user may have typed meanwhile.
+            const now = form.current;
+            if (body.out_of_scope) {
+                // The row was saved and left the user's list: nothing else on this page can be saved
+                // now. The server flashed the message for the list; what was typed in other sections
+                // is lost, and the list says so until it is dismissed.
+                const othersEdited = Object.keys(now.formData).some(
+                    (name) => !names.includes(name) && !sameValue(now.formData[name], now.original[name]),
+                );
+                if (othersEdited) {
+                    try {
+                        window.sessionStorage.setItem(LOST_CHANGES_KEY, t('sectionSavedOutOfScopeLost'));
+                    } catch {
+                        // no storage: the list shows only the server's message
+                    }
+                }
+                leave();
+                router.visit(`${panel.prefix}/${resource.slug}`);
+                return;
+            }
+            const current = body.record ?? {};
+            const mine = new Set(names);
+            // A field outside the section is replaced by what is stored now unless the user edited it.
+            // If the user edited one whose stored value changed too, the old version stays, so that the
+            // next full save is refused (409) and shows both, instead of writing old values back.
+            let clash = false;
+            const nextOriginal: Record<string, unknown> = { ...now.original, ...saved };
+            // A field of the section that the user typed in while the save was out keeps what they typed.
+            const nextData: Record<string, unknown> = adoptSaved(now.formData, saved, values);
+            for (const [name, value] of Object.entries(current)) {
+                if (mine.has(name)) continue;
+                const edited = !sameValue(now.formData[name], now.original[name]);
+                const moved = !sameValue(value, now.original[name]);
+                if (!edited) {
+                    nextOriginal[name] = value;
+                    nextData[name] = value;
+                } else if (moved) {
+                    clash = true;
+                }
+            }
+            if (body.version && !clash) setVersion(body.version);
+            setOriginal(nextOriginal);
+            setFormData(nextData);
+            setSectionToast(t('sectionSaved', { label: tLabel(node.label ?? node.key) }));
+        } finally {
+            setSavingSection(null);
+        }
+    };
+
+    const handleSubmit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        setStale(null);
+        await save(version);
+    };
+
+    // Throw the changes away and open the record again, as it is now.
+    const reload = () => {
+        leave();
+        router.visit(window.location.href, { preserveState: false, replace: true });
+    };
+
+    const saveMine = async () => {
+        const version = stale?.version;
+        const section = stale?.section;
+        setStale(null);
+        if (section) {
+            await saveSection(section, version);
+            return;
+        }
+        await save(version);
+    };
+
     const handleDelete = () => {
-        if (!window.confirm(`Delete ${resource.singular_label} #${id}?`)) return;
+        if (!window.confirm(t('confirmDelete', { label: tLabel(resource.singular_label), id }))) return;
         router.delete(`${panel.prefix}/${resource.slug}/${id}`);
     };
 
@@ -118,10 +359,10 @@ export default function ResourceEdit({
             nav={nav}
             activeSlug={resource.slug}
             activeCluster={resource.cluster}
-            flash={flash}
-            notifications={notifications}
+            flash={sectionToast ?? flash}
+            notifications={sectionToast ? undefined : notifications}
         >
-            <Head title={`Edit ${resource.singular_label} #${id} — ${panel.title}`} />
+            <Head title={`${t('editRecord', { label: tLabel(resource.singular_label), id })} — ${panel.title}`} />
 
             <ActionModal
                 action={activeAction}
@@ -137,13 +378,13 @@ export default function ResourceEdit({
                     <div>
                         <Link
                             href={`${panel.prefix}/${resource.slug}`}
-                            className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-cyan-600 dark:text-slate-400"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-cyan-800 dark:text-slate-400 dark:hover:text-cyan-300"
                         >
                             <ArrowLeft className="h-3.5 w-3.5 rtl:rotate-180" />
-                            Back to {resource.label}
+                            {t('backTo', { label: tLabel(resource.label) })}
                         </Link>
                         <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-                            Edit {resource.singular_label} #{id}
+                            {t('editRecord', { label: tLabel(resource.singular_label), id })}
                         </h1>
                     </div>
 
@@ -152,19 +393,51 @@ export default function ResourceEdit({
                             <button
                                 key={act.name}
                                 type="button"
+                                data-asaka-action={act.name}
                                 onClick={() => setActiveAction(act)}
                                 className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                             >
-                                {act.label}
+                                {tLabel(act.label)}
                             </button>
                         ))}
+                        {(resource.row_actions ?? [])
+                            .filter((act) => act.on_record_page && record_meta?.actions?.[act.name]?.visible === true)
+                            .map((act) => {
+                                const rm = record_meta?.actions?.[act.name];
+                                const url = rm?.url ?? act.url;
+                                const cls =
+                                    'rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200';
+                                if (url) {
+                                    return act.open_in_new_tab ? (
+                                        <a key={act.name} href={url} target="_blank" rel="noopener noreferrer" className={cls}>
+                                            {tLabel(act.label)}
+                                        </a>
+                                    ) : (
+                                        <Link key={act.name} href={url} className={cls}>
+                                            {tLabel(act.label)}
+                                        </Link>
+                                    );
+                                }
+                                return (
+                                    <button
+                                        key={act.name}
+                                        type="button"
+                                        disabled={rm?.disabled === true}
+                                        data-asaka-action={act.name}
+                                onClick={() => setActiveAction(act)}
+                                        className={cls}
+                                    >
+                                        {tLabel(act.label)}
+                                    </button>
+                                );
+                            })}
                         {resource.has_view_page && (
                             <Link
                                 href={`${panel.prefix}/${resource.slug}/${id}`}
                                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                             >
                                 <Eye className="h-3.5 w-3.5" />
-                                View
+                                {t('view')}
                             </Link>
                         )}
                         {record_meta?.can_delete !== false && (
@@ -174,7 +447,7 @@ export default function ResourceEdit({
                                 className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3.5 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:border-rose-800 dark:bg-slate-900 dark:text-rose-400"
                             >
                                 <Trash2 className="h-3.5 w-3.5" />
-                                Delete
+                                {t('delete')}
                             </button>
                         )}
                     </div>
@@ -182,33 +455,110 @@ export default function ResourceEdit({
 
                 <WidgetRenderer widgets={header_widgets} />
 
-                <form onSubmit={handleSubmit} className="space-y-5">
+                {stale && (
+                    <div
+                        role="alert"
+                        className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
+                    >
+                        <p className="font-semibold">{t('staleTitle')}</p>
+                        {stale.changed.length > 0 && (
+                            <div className="mt-2">
+                                <p className="text-xs font-semibold">{t('staleChangedHeading')}</p>
+                                <ul className="mt-1 list-disc space-y-0.5 ps-5">
+                                    {stale.changed.map((c) => (
+                                        <li key={c.field}>
+                                            <span className="font-medium">{tLabel(c.label)}:</span>{' '}
+                                            <bdi>{showValue(c.current, t('emptyValue'))}</bdi>
+                                        </li>
+                                    ))}
+                                </ul>
+                            </div>
+                        )}
+                        <div className="mt-3 flex flex-wrap gap-2">
+                            <button
+                                type="button"
+                                onClick={reload}
+                                className="rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:bg-slate-900 dark:text-amber-200"
+                            >
+                                {t('staleReload')}
+                            </button>
+                            <button
+                                type="button"
+                                disabled={saving}
+                                onClick={saveMine}
+                                className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+                            >
+                                {t('staleSaveMine')}
+                            </button>
+                        </div>
+                    </div>
+                )}
+
+                {remoteSaved && !stale && (
+                    <div
+                        role="status"
+                        className="rounded-xl border border-sky-300 bg-sky-50 p-4 text-sm text-sky-900 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-200"
+                    >
+                        <p className="font-semibold">{t('remoteSavedTitle')}</p>
+                        <div className="mt-3 flex flex-wrap gap-2">
+                            <button
+                                type="button"
+                                onClick={reload}
+                                className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-700"
+                            >
+                                {t('remoteReload')}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setRemoteSaved(false)}
+                                className="rounded-lg border border-sky-400 bg-white px-3 py-1.5 text-xs font-semibold text-sky-900 hover:bg-sky-100 dark:border-sky-700 dark:bg-slate-900 dark:text-sky-200"
+                            >
+                                {t('remoteKeepEditing')}
+                            </button>
+                        </div>
+                    </div>
+                )}
+
+                <form data-asaka-form="record" onSubmit={handleSubmit} className="space-y-5">
                     <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-                        <SchemaRenderer
-                            nodes={nodes}
-                            formData={formData}
-                            formErrors={errors}
-                            relationOptions={dynamicOptions}
-                            resourceSlug={resource.slug}
-                            uploadEndpoint={`${panel.prefix}/upload`}
-                            onChange={handleFieldChange}
-                        />
+                        {errors._form && (
+                            <div
+                                role="alert"
+                                className="mb-4 rounded-lg border border-rose-500/30 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:bg-rose-950/40 dark:text-rose-300"
+                            >
+                                {errors._form}
+                            </div>
+                        )}
+                        <ScreenContext.Provider value="edit">
+                            <SectionSaveContext.Provider value={{ saving: savingSection, save: (node) => void saveSection(node) }}>
+                                <SchemaRenderer
+                                    nodes={nodes}
+                                    formData={formData}
+                                    formErrors={errors}
+                                    relationOptions={dynamicOptions}
+                                    resourceSlug={resource.slug}
+                                    uploadEndpoint={`${panel.prefix}/upload`}
+                                    onChange={handleFieldChange}
+                                />
+                            </SectionSaveContext.Provider>
+                        </ScreenContext.Provider>
                     </div>
 
                     <div className="flex items-center justify-end gap-3">
                         <Link
                             href={`${panel.prefix}/${resource.slug}`}
+                            onClick={leave}
                             className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                         >
-                            Cancel
+                            {t('cancel')}
                         </Link>
                         <button
                             type="submit"
                             disabled={saving}
-                            className="inline-flex items-center gap-2 rounded-lg bg-cyan-600 px-5 py-2 text-sm font-semibold text-white shadow-xs hover:bg-cyan-700 disabled:opacity-50"
+                            className="inline-flex items-center gap-2 rounded-lg bg-cyan-700 px-5 py-2 text-sm font-semibold text-white shadow-xs hover:bg-cyan-800 disabled:opacity-50"
                         >
                             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-                            Save changes
+                            {t('saveRecord')}
                         </button>
                     </div>
                 </form>
@@ -221,14 +571,15 @@ export default function ResourceEdit({
                                     <button
                                         key={rel.slug}
                                         type="button"
+                                        aria-pressed={idx === activeRelIdx}
                                         onClick={() => setActiveRelIdx(idx)}
-                                        className={`border-b-2 px-3 py-2 text-xs font-semibold ${
+                                        className={`focus-visible:ring-2 focus-visible:ring-cyan-500 border-b-2 px-3 py-2 text-xs font-semibold ${
                                             idx === activeRelIdx
-                                                ? 'border-cyan-500 text-cyan-600 dark:text-cyan-400'
-                                                : 'border-transparent text-slate-500 hover:text-slate-800'
+                                                ? 'border-cyan-500 text-cyan-700 dark:text-cyan-400'
+                                                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800'
                                         }`}
                                     >
-                                        {rel.label}
+                                        {tLabel(rel.label)}
                                     </button>
                                 ))}
                             </div>
@@ -241,6 +592,8 @@ export default function ResourceEdit({
                         />
                     </div>
                 )}
+
+                {recordHistory && <Link className="text-sm font-semibold text-cyan-700 underline focus-visible:ring-2 focus-visible:ring-cyan-500 dark:text-cyan-400" href={`${panel.prefix}/${resource.slug}/${encodeURIComponent(id)}#history`}>{t('history')}</Link>}
 
                 <WidgetRenderer widgets={footer_widgets} />
             </div>
