@@ -2,6 +2,8 @@ package admin
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"strings"
@@ -12,6 +14,8 @@ import (
 	"go.laravel.com/web"
 
 	"github.com/qalainau/asaka/asaka"
+
+	"github.com/qalainau/asaka-demo/models"
 )
 
 // Demo is the panel the app mounts. It is a package-level value so tests can switch its contract on.
@@ -20,12 +24,20 @@ var Demo = NewPanel()
 func NewPanel() *asaka.Panel {
 	p := asaka.New("Asaka", "/admin")
 	p.EnableActivityLog = true
+	p.WithRecordHistory(true)
 	up := true
 	return p.
 		// A public demo: nobody signs in, so every route is open. Do not copy this to a real app.
 		WithoutAuth().
 		// A public demo: one bulk action runs on at most 1000 rows.
 		WithBulkLimit(1000).
+		WithCollaboration(asaka.CollaborationConfig{
+			Presence:   true,
+			Comments:   true,
+			LiveFields: true,
+			Viewer:     demoCollaborator,
+			Directory:  demoCollaboratorDirectory,
+		}).
 		WithProductTour(asaka.TourConfig{
 			Enabled:          true,
 			Version:          "v1",
@@ -55,7 +67,7 @@ func NewPanel() *asaka.Panel {
 				}, nil
 			}),
 		).
-		RegisterPages(SettingsPage()).
+		RegisterPages(HistoryShowcasePage(), CommentsShowcasePage(), SettingsPage()).
 		Register(
 			OrdersResource(),
 			CustomersResource(),
@@ -131,6 +143,170 @@ func SettingsPage() *asaka.Page {
 	}
 }
 
+func HistoryShowcasePage() *asaka.Page {
+	return &asaka.Page{
+		Slug:        "record-history",
+		Title:       "Record History",
+		Description: "Audit log timeline and one-click revision restore with 409 conflict detection across seeded orders.",
+		Icon:        "activity",
+		Group:       "System",
+		Widgets: []asaka.Widget{
+			asaka.StatsWidget("history-overview", "Record History Pulse", func(ctx context.Context, _ map[string]string) ([]asaka.WidgetStat, error) {
+				conn := db.From(ctx)
+				var totalLogs, restorableLogs, trackedOrders int64
+				_ = conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM "activity_logs"`).Scan(&totalLogs)
+				_ = conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM "activity_logs" WHERE "changes" IS NOT NULL`).Scan(&restorableLogs)
+				_ = conn.QueryRowContext(ctx, `SELECT COUNT(DISTINCT "record_id") FROM "activity_logs" WHERE "resource_slug" = 'orders' AND "record_id" IS NOT NULL`).Scan(&trackedOrders)
+				return []asaka.WidgetStat{
+					{Label: "Audit Entries", Value: formatCount(totalLogs), Description: "Recorded in activity_logs", Tone: "emerald"},
+					{Label: "Restorable Diffs", Value: formatCount(restorableLogs), Description: "With old/new field snapshots", Tone: "sky"},
+					{Label: "Orders With History", Value: formatCount(trackedOrders), Description: "Page 1 orders + Order #1", Tone: "violet"},
+				}, nil
+			}),
+			asaka.TableWidget(
+				"recent-record-history",
+				"Recent Record Changes",
+				[]asaka.Column{
+					asaka.TextColumn("resource_slug", "Resource"),
+					asaka.TextColumn("record_ref", "Record"),
+					asaka.TextColumn("action", "Action"),
+					asaka.TextColumn("summary", "Summary"),
+					asaka.TextColumn("recorded_at", "Recorded"),
+				},
+				func(ctx context.Context, _ map[string]string) ([]map[string]any, error) {
+					rows, err := db.From(ctx).QueryContext(ctx, `
+						SELECT "resource_slug", "record_id", "action", "summary", "created_at"
+						FROM "activity_logs"
+						ORDER BY "created_at" DESC, "id" DESC
+						LIMIT 12
+					`)
+					if err != nil {
+						return nil, nil
+					}
+					defer rows.Close()
+					var out []map[string]any
+					for rows.Next() {
+						var slug, action, summary string
+						var recID *int64
+						var createdAt time.Time
+						if err := rows.Scan(&slug, &recID, &action, &summary, &createdAt); err != nil {
+							continue
+						}
+						ref := "—"
+						if recID != nil {
+							ref = fmt.Sprintf("#%d", *recID)
+						}
+						out = append(out, map[string]any{
+							"resource_slug": slug,
+							"record_ref":    ref,
+							"action":        action,
+							"summary":       summary,
+							"recorded_at":   createdAt.UTC().Format("2006-01-02 15:04 UTC"),
+						})
+					}
+					return out, nil
+				},
+			).WithDescription("Open any Page 1 Order to inspect its History drawer and restore a prior snapshot.").
+				WithAction("Open Order #10000", "/admin/orders/10000"),
+		},
+		InfolistSchema: asaka.Infolist(
+			asaka.InfoSection("Try Record History & Restore",
+				asaka.TextEntry("top_order_link", "1-Click Restore & Conflict Demo").WithURL("/admin/orders/10000", false).Node(),
+				asaka.TextEntry("second_order_link", "Second Seeded Order").WithURL("/admin/orders/9999", false).Node(),
+				asaka.TextEntry("orders_list_link", "All Orders (Page 1 Seeded)").WithURL("/admin/orders", false).Node(),
+				asaka.TextEntry("audit_feed_link", "Full Activity Log Feed").WithURL("/admin/activity-logs", false).Node(),
+			).WithColumns(2),
+		),
+		LoadState: func(ctx context.Context) (map[string]any, error) {
+			return map[string]any{
+				"top_order_link":    "Order #10000 — click History to test 1-click Restore or 409 conflict resolution",
+				"second_order_link": "Order #9999 — multi-step freight & status revisions",
+				"orders_list_link":  "Browse /admin/orders — every row on Page 1 has seeded history",
+				"audit_feed_link":   "Browse /admin/activity-logs — cross-resource audit trail",
+			}, nil
+		},
+	}
+}
+
+func CommentsShowcasePage() *asaka.Page {
+	return &asaka.Page{
+		Slug:        "comments",
+		Title:       "Comments & Presence",
+		Description: "Live record comments, @mention notifications, and real-time presence over SSE. Post a comment below or open two tabs.",
+		Icon:        "users",
+		Group:       "System",
+		Widgets: []asaka.Widget{
+			asaka.StatsWidget("comments-overview", "Live Collaboration Pulse", func(ctx context.Context, _ map[string]string) ([]asaka.WidgetStat, error) {
+				conn := db.From(ctx)
+				var totalComments, activeThreads int64
+				_ = conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM "asaka_comments"`).Scan(&totalComments)
+				_ = conn.QueryRowContext(ctx, `SELECT COUNT(DISTINCT ("panel", "target")) FROM "asaka_comments"`).Scan(&activeThreads)
+				return []asaka.WidgetStat{
+					{Label: "Total Comments", Value: formatCount(totalComments), Description: "Across Orders, Customers & Pages", Tone: "emerald"},
+					{Label: "Active Threads", Value: formatCount(activeThreads), Description: "Orders, Customers, Forms & Pages", Tone: "sky"},
+					{Label: "@Mention Directory", Value: "4 Teammates", Description: "Type @ in the comment box below", Tone: "violet"},
+				}, nil
+			}),
+			asaka.TableWidget(
+				"recent-comments-feed",
+				"Recent Comments Across Demo",
+				[]asaka.Column{
+					asaka.TextColumn("panel", "Panel"),
+					asaka.TextColumn("target", "Target"),
+					asaka.TextColumn("author_name", "Author"),
+					asaka.TextColumn("excerpt", "Comment"),
+				},
+				func(ctx context.Context, _ map[string]string) ([]map[string]any, error) {
+					rows, err := db.From(ctx).QueryContext(ctx, `
+						SELECT "panel", "target", "author_name", "body"
+						FROM "asaka_comments"
+						ORDER BY "created_at" DESC, "id" DESC
+						LIMIT 10
+					`)
+					if err != nil {
+						return nil, nil
+					}
+					defer rows.Close()
+					var out []map[string]any
+					for rows.Next() {
+						var panelPath, target, author, body string
+						if err := rows.Scan(&panelPath, &target, &author, &body); err != nil {
+							continue
+						}
+						if len(body) > 96 {
+							body = body[:93] + "..."
+						}
+						out = append(out, map[string]any{
+							"panel":       panelPath,
+							"target":      target,
+							"author_name": author,
+							"excerpt":     body,
+						})
+					}
+					return out, nil
+				},
+			).WithDescription("Comments also live on every Page 1 Order, all Customers, and Form Showcase.").
+				WithAction("Open Order #10000", "/admin/orders/10000"),
+		},
+		InfolistSchema: asaka.Infolist(
+			asaka.InfoSection("Where Comments & Presence Are Active",
+				asaka.TextEntry("order_thread", "Order Thread").WithURL("/admin/orders/10000", false).Node(),
+				asaka.TextEntry("customer_thread", "Customer Threads").WithURL("/admin/customers", false).Node(),
+				asaka.TextEntry("form_collab", "Live 3-Way Rich-Text Merge").WithURL("/admin/form-showcase", false).Node(),
+				asaka.TextEntry("settings_thread", "Custom Page Thread").WithURL("/admin/pages/settings", false).Node(),
+			).WithColumns(2),
+		),
+		LoadState: func(ctx context.Context) (map[string]any, error) {
+			return map[string]any{
+				"order_thread":    "Order #10000 — dispatch discussion + @mentions",
+				"customer_thread": "All 10 Customers have seeded account review notes",
+				"form_collab":     "Form Showcase — open two tabs to test live rich-text merge",
+				"settings_thread": "Workspace Settings — custom page comments over SSE",
+			}, nil
+		},
+	}
+}
+
 func orderStatuses() []asaka.Option {
 	return []asaka.Option{
 		{Value: "pending", Label: "Pending", Color: "amber"},
@@ -151,6 +327,7 @@ func OrdersResource() *asaka.Resource {
 
 	return &asaka.Resource{
 		Slug:          "orders",
+		Model:         asaka.Model[models.Order](),
 		Table:         "orders",
 		Label:         "Orders",
 		SingularLabel: "Order",
@@ -634,4 +811,32 @@ func formatWithCommas(n int64) string {
 		out = append(out, s[i:i+3]...)
 	}
 	return string(out)
+}
+
+func demoCollaborator(r *web.Request) asaka.Collaborator {
+	if r == nil {
+		return asaka.Collaborator{ID: "visitor", Name: "Visitor"}
+	}
+	sid := ""
+	if sess := r.Session(); sess != nil {
+		sid = sess.ID()
+	}
+	if sid == "" {
+		sid = r.IP()
+	}
+	sum := sha256.Sum256([]byte("asaka-demo-collab:" + sid))
+	short := hex.EncodeToString(sum[:4])
+	return asaka.Collaborator{
+		ID:   "visitor-" + short,
+		Name: "Visitor #" + short[:4],
+	}
+}
+
+func demoCollaboratorDirectory(_ context.Context, _ *web.Request) ([]asaka.Collaborator, error) {
+	return []asaka.Collaborator{
+		{ID: "staff-elena", Name: "Elena Rostova"},
+		{ID: "staff-kenji", Name: "Kenji Takahashi"},
+		{ID: "staff-marcus", Name: "Marcus Vance"},
+		{ID: "staff-sophia", Name: "Sophia Patel"},
+	}, nil
 }

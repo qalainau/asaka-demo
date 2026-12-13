@@ -11,4 +11,5 @@ var All = []db.Migration{
 	{Name: "2026_12_03_000003_create_activity_logs_table", Run: createActivityLogsTable},
 	{Name: "2026_12_03_000004_add_line_items_to_orders", Run: addLineItemsToOrders},
 	{Name: "2026_12_03_000005_create_form_demos_table", Run: createFormDemosTable},
+	{Name: "2026_12_13_000006_add_changes_to_activity_logs", Run: addChangesToActivityLogs},
 }
