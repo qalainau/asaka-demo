@@ -64,6 +64,6 @@ func share(r *web.Request) (inertia.Props, error) {
 	return inertia.Props{
 		"name":   config.From(r).App.Name,
 		"status": r.Session().Get("status"),
-		"gaId":   os.Getenv("GA_MEASUREMENT_ID"),
+		"ga_id":  os.Getenv("GA_MEASUREMENT_ID"),
 	}, nil
 }

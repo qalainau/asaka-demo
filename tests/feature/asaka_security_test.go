@@ -254,7 +254,7 @@ func TestPanelWithAuthRBACAndTenancyEnforcement(t *testing.T) {
 	// Row action on Tenant B's order: the row is skipped as not found and nothing runs on it.
 	editorClient.PostJSON("/sec-admin/orders/actions/mark_shipped", map[string]any{
 		"ids": []int64{orderB},
-	}).AssertOK().AssertProp("bulkResult.skipped", float64(1)).AssertProp("bulkResult.done", float64(0))
+	}).AssertOK().AssertProp("bulk_result.skipped", float64(1)).AssertProp("bulk_result.done", float64(0))
 	client.AssertDatabaseHas("orders", db.Values{"id": orderB, "status": "pending"})
 
 	// Switch to Tenant B -> now Tenant B's order IS accessible and Tenant A's is 404.

@@ -41,20 +41,22 @@ type RecentOrderItem = {
 };
 
 type Props = {
-    panelTitle: string;
+    panel_title: string;
     prefix: string;
     panel?: PanelMeta;
     navigation: NavItemDef[];
-    serverMs?: number;
+    server_ms?: number;
     kpis: StatCard[];
-    statusBreakdown: StatusBreakdownItem[];
-    topCustomers: TopCustomerItem[];
-    recentOrders: RecentOrderItem[];
+    status_breakdown: StatusBreakdownItem[];
+    top_customers: TopCustomerItem[];
+    recent_orders: RecentOrderItem[];
     widgets?: WidgetPayload[];
-    pollIntervalSec?: number;
+    dashboard_filters?: unknown[];
+    active_filters?: Record<string, string>;
+    poll_interval_sec?: number;
     flash?: string | null;
     notifications?: AsakaNotification[] | null;
-    gaId?: string;
+    ga_id?: string;
 };
 
 const STAT_ACCENT: Record<string, string> = {
@@ -92,20 +94,20 @@ const STATUS_META: Record<string, { label: string; color: string }> = {
 };
 
 export default function Dashboard({
-    panelTitle,
+    panel_title: panelTitle,
     prefix,
     panel,
     navigation,
-    serverMs = 0,
+    server_ms: serverMs = 0,
     kpis = [],
-    statusBreakdown = [],
-    topCustomers = [],
-    recentOrders = [],
+    status_breakdown: statusBreakdown = [],
+    top_customers: topCustomers = [],
+    recent_orders: recentOrders = [],
     widgets,
-    pollIntervalSec,
+    poll_interval_sec: pollIntervalSec,
     flash,
     notifications,
-    gaId,
+    ga_id: gaId,
 }: Props) {
     const { t, tLabel } = useI18n();
     const fmt = useFormat();
@@ -142,7 +144,7 @@ export default function Dashboard({
     useEffect(() => {
         if (!pollIntervalSec || pollIntervalSec <= 0) return;
         const id = window.setInterval(() => {
-            router.reload({ only: ['widgets', 'kpis', 'statusBreakdown', 'topCustomers', 'recentOrders', 'serverMs'] });
+            router.reload({ only: ['widgets', 'kpis', 'status_breakdown', 'top_customers', 'recent_orders', 'server_ms'] });
         }, pollIntervalSec * 1000);
         return () => window.clearInterval(id);
     }, [pollIntervalSec]);
@@ -178,10 +180,10 @@ export default function Dashboard({
         >
             <Head title={`${t('dashboard')} — ${panelTitle}`} />
 
-            <div className="space-y-6">
+            <div className="flex flex-col gap-y-[var(--asaka-grid-gap-y,16px)]">
                 {topWidgets.length > 0 && <WidgetRenderer widgets={topWidgets} />}
                         {/* 4 KPI Cards */}
-                        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                        <div className="grid gap-x-[var(--asaka-grid-gap-x,16px)] gap-y-[var(--asaka-grid-gap-y,16px)] sm:grid-cols-2 lg:grid-cols-4">
                             {kpis.map((st) => (
                                 <div
                                     key={st.label}
@@ -208,7 +210,7 @@ export default function Dashboard({
 
                         {/* Two Side-by-Side Chart Cards */}
                         {(statusBreakdown.length > 0 || topCustomers.length > 0) && (
-                        <div className="grid gap-6 lg:grid-cols-2">
+                        <div className="grid gap-x-[var(--asaka-grid-gap-x,16px)] gap-y-[var(--asaka-grid-gap-y,16px)] lg:grid-cols-2">
                             {/* Order Status Breakdown */}
                             <div className="flex flex-col rounded-xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
                                 <div className="flex items-start justify-between gap-2">
