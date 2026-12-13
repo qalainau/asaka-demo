@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"go.laravel.com/db"
@@ -63,6 +64,10 @@ func NewPanel() *asaka.Panel {
 		)
 }
 
+// deploysFrozen is the state behind the Visible and Disabled header actions of the Settings page.
+// It lives in the process, so every visitor shares it and a restart clears it.
+var deploysFrozen atomic.Bool
+
 func SettingsPage() *asaka.Page {
 	return &asaka.Page{
 		Slug:        "settings",
@@ -70,6 +75,31 @@ func SettingsPage() *asaka.Page {
 		Description: "Custom Filament-style admin page with Wizard, Split, and Callout schema nodes.",
 		Icon:        "settings",
 		Group:       "System",
+		HeaderActions: []asaka.Action{
+			asaka.NewAction("freeze_deploys", "Freeze Deploys (Hides Itself)").
+				WithIcon("settings").
+				WithTone("slate").
+				WithVisible(func(map[string]any) bool { return !deploysFrozen.Load() }).
+				WithRun(func(context.Context, []int64) (string, error) {
+					deploysFrozen.Store(true)
+					return "Deploys frozen: Deploy Now is disabled until you unfreeze.", nil
+				}),
+			asaka.NewAction("unfreeze_deploys", "Unfreeze Deploys").
+				WithIcon("refresh").
+				WithTone("emerald").
+				WithVisible(func(map[string]any) bool { return deploysFrozen.Load() }).
+				WithRun(func(context.Context, []int64) (string, error) {
+					deploysFrozen.Store(false)
+					return "Deploys unfrozen: Deploy Now works again.", nil
+				}),
+			asaka.NewAction("deploy_now", "Deploy Now (Disabled While Frozen)").
+				WithIcon("zap").
+				WithTone("sky").
+				WithDisabled(func(map[string]any) bool { return deploysFrozen.Load() }).
+				WithRun(func(context.Context, []int64) (string, error) {
+					return "Deployed (a no-op on the demo).", nil
+				}),
+		},
 		FormSchema: asaka.Schema(
 			asaka.Callout("Server-Driven Custom Page", "This page is declared purely in Go using asaka.Page without custom React.", "info"),
 			asaka.Wizard(
