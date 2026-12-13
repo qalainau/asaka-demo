@@ -30,6 +30,7 @@
         "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001"
     },
     "devDependencies": {
+        "@axe-core/playwright": "^4.14.1",
         "@playwright/test": "^1.65.2",
         "@types/node": "^22.13.5",
         "@vgpu/wgsl": "^0.6.0",
