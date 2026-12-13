@@ -25,6 +25,22 @@ func NewPanel() *asaka.Panel {
 		WithoutAuth().
 		// A public demo: one bulk action runs on at most 1000 rows.
 		WithBulkLimit(1000).
+		WithProductTour(asaka.TourConfig{
+			Enabled:          true,
+			Version:          "v1",
+			DisableAutoStart: true,
+			Steps: []asaka.TourStep{
+				{
+					ID:        "orders-nav",
+					Target:    "nav:orders",
+					Title:     "Orders Resource",
+					Body:      "Inspect, filter, and bulk-process live orders from here.",
+					Placement: "right",
+					Order:     25,
+					Optional:  true,
+				},
+			},
+		}).
 		WithContract(asaka.ContractConfig{Enabled: os.Getenv("ASAKA_CONTRACT") == "1", FormScenarios: true}).
 		RegisterWidgets(
 			asaka.StatsWidget("live-velocity", "Live Operations Pulse", func(ctx context.Context, _ map[string]string) ([]asaka.WidgetStat, error) {
