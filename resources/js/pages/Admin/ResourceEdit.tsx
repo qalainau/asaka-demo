@@ -24,8 +24,10 @@ import SchemaRenderer, {
     type SchemaOption,
 } from '@/components/SchemaRenderer';
 import WidgetRenderer, { type WidgetPayload } from '@/components/WidgetRenderer';
+import { scheduleFocusFirstError } from '@/lib/a11y';
 import { asakaHeaders } from '@/lib/csrf';
 import { useI18n } from '@/lib/i18n';
+import { applyNodePatches } from '@/lib/schemaPatch';
 import { LOST_CHANGES_KEY, useUnsavedChanges } from '@/lib/unsaved';
 
 type RecordActionMeta = Record<string, { visible?: boolean; disabled?: boolean; url?: string }>;
@@ -146,6 +148,7 @@ export default function ResourceEdit({
     const [dynamicOptions, setDynamicOptions] = useState<Record<string, SchemaOption[]>>(relation_options);
     const [errors, setErrors] = useState<Record<string, string>>({});
     const [saving, setSaving] = useState(false);
+    const [savedWithoutReload, setSavedWithoutReload] = useState<string | null>(null);
     // The key of the section that is being saved on its own, and the toast that tells it was.
     const [savingSection, setSavingSection] = useState<string | null>(null);
     const [sectionToast, setSectionToast] = useState<string | null>(null);
@@ -153,10 +156,11 @@ export default function ResourceEdit({
     const [activeRelIdx, setActiveRelIdx] = useState(0);
 
     const relations = resource.relations ?? [];
-    const nodes: SchemaNode[] =
+    const [nodes, setNodes] = useState<SchemaNode[]>(() =>
         resource.form_schema && resource.form_schema.length > 0
             ? resource.form_schema
-            : (resource.fields ?? []).map((f) => ({ kind: 'field', field: f }));
+            : (resource.fields ?? []).map((f) => ({ kind: 'field', field: f })),
+    );
 
     const targetKey = `${resource.slug}/${id}`;
     const presenceEnabled = Boolean(panel.collaboration?.presence && !resource.disable_presence);
@@ -257,6 +261,7 @@ export default function ResourceEdit({
     }, [rawConflicts]);
 
     const handleFieldChange = async (name: string, value: unknown) => {
+        const prevState = formData;
         const nextState = { ...formData, [name]: value };
         form.current = { formData: nextState, original: form.current.original };
         setFormData(nextState);
@@ -267,7 +272,7 @@ export default function ResourceEdit({
                 const res = await fetch(`${panel.prefix}/${resource.slug}/live`, {
                     method: 'POST',
                     headers: asakaHeaders(true),
-                    body: JSON.stringify({ changed_field: name, state: nextState }),
+                    body: JSON.stringify({ changed_field: name, state: nextState, previous_state: prevState }),
                 });
                 if (!res.ok) throw new Error('Live update failed');
                 if (res.ok) {
@@ -279,6 +284,9 @@ export default function ResourceEdit({
                     }
                     if (data.options && Object.keys(data.options).length > 0) {
                         setDynamicOptions((prev) => ({ ...prev, ...data.options }));
+                    }
+                    if (data.nodes && Object.keys(data.nodes).length > 0) {
+                        setNodes((prev) => applyNodePatches(prev, data.nodes));
                     }
                 }
             } catch {
@@ -364,6 +372,7 @@ export default function ResourceEdit({
     }, [resource.slug, id, recordVersion, clientId, liveFieldsEnabled, collabWatchActive, panel.prefix, targetKey, markFieldLiveUpdated, resetDocBaselines]);
 
     const save = async (version: string | undefined) => {
+        if (saving || savedWithoutReload) return;
         setSaving(true);
         setErrors({});
         try {
@@ -390,12 +399,24 @@ export default function ResourceEdit({
             }
             if (res.status === 422) {
                 const body = await res.json();
-                setErrors(body.errors ?? {});
+                const errs = body.errors ?? {};
+                setErrors(errs);
+                scheduleFocusFirstError(errs);
                 return;
             }
             if (!res.ok && res.type !== 'opaqueredirect') {
                 setErrors({ _form: t('bulkRequestFailedStatus', { status: res.status }) });
                 return;
+            }
+            if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
+                const body = (await res.json().catch(() => null)) as { saved_without_reload?: boolean; message?: string } | null;
+                if (body?.saved_without_reload) {
+                    setSavedWithoutReload(
+                        body.message || 'Changes were saved, but reloading the latest state failed. Refresh the page before submitting again.',
+                    );
+                    leave();
+                    return;
+                }
             }
             leave();
             router.visit(`${panel.prefix}/${resource.slug}`);
@@ -407,7 +428,7 @@ export default function ResourceEdit({
     // Save one section: only its fields go to the server (with the version of the whole
     // record). Everything the user typed in the other sections stays as it is, unsaved.
     const saveSection = async (node: SchemaNode, withVersion: string | undefined = version) => {
-        if (!node.key) return;
+        if (!node.key || savedWithoutReload) return;
         const editable = withoutReadOnly(formData, node.children);
         const names = collectFieldsFromSchema(node.children).map((f) => f.name);
         const values = Object.fromEntries(Object.entries(editable).filter(([name]) => names.includes(name)));
@@ -436,7 +457,9 @@ export default function ResourceEdit({
             }
             if (res.status === 422) {
                 const body = await res.json();
-                setErrors(body.errors ?? {});
+                const errs = body.errors ?? {};
+                setErrors(errs);
+                scheduleFocusFirstError(errs);
                 return;
             }
             if (!res.ok) {
@@ -448,7 +471,16 @@ export default function ResourceEdit({
                 values?: Record<string, unknown>;
                 record?: Record<string, unknown> | null;
                 out_of_scope?: boolean;
+                saved_without_reload?: boolean;
+                message?: string;
             };
+            if (body.saved_without_reload) {
+                setSavedWithoutReload(
+                    body.message || 'Changes were saved, but reloading the latest state failed. Refresh the page before submitting again.',
+                );
+                leave();
+                return;
+            }
             const saved = body.values ?? {};
             // What the inputs hold now, not when the save started: the user may have typed meanwhile.
             const now = form.current;
@@ -697,6 +729,22 @@ export default function ResourceEdit({
 
                 <form data-asaka-form="record" data-asaka-live={liveResponses} data-asaka-live-error={liveError ? 'true' : undefined} onSubmit={handleSubmit} className="space-y-5">
                     <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+                        {savedWithoutReload && (
+                            <div
+                                role="status"
+                                data-asaka-saved-without-reload="true"
+                                className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200"
+                            >
+                                <span>{savedWithoutReload}</span>
+                                <button
+                                    type="button"
+                                    onClick={reload}
+                                    className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800"
+                                >
+                                    Reload
+                                </button>
+                            </div>
+                        )}
                         {errors._form && (
                             <div
                                 role="alert"
@@ -741,7 +789,7 @@ export default function ResourceEdit({
                         </Link>
                         <button
                             type="submit"
-                            disabled={saving}
+                            disabled={saving || Boolean(savedWithoutReload)}
                             className="inline-flex items-center gap-2 rounded-lg bg-cyan-700 px-5 py-2 text-sm font-semibold text-white shadow-xs hover:bg-cyan-800 disabled:opacity-50"
                         >
                             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}

@@ -17,6 +17,7 @@ import InfolistRenderer, { type InfolistNode } from '@/components/InfolistRender
 import { type AsakaNotification, PAGE_SAVED_EVENT, type PageSaved } from '@/components/NotificationCenter';
 import SchemaRenderer, { collectFieldsFromSchema, type SchemaNode } from '@/components/SchemaRenderer';
 import WidgetRenderer, { type WidgetPayload } from '@/components/WidgetRenderer';
+import { scheduleFocusFirstError } from '@/lib/a11y';
 import { asakaHeaders } from '@/lib/csrf';
 import { useI18n } from '@/lib/i18n';
 
@@ -63,6 +64,7 @@ export default function CustomPage({
     formRef.current = { formData, baseline };
     const [errors, setErrors] = useState<Record<string, string>>({});
     const [saving, setSaving] = useState(false);
+    const [savedWithoutReload, setSavedWithoutReload] = useState<string | null>(null);
     const [activeAction, setActiveAction] = useState<ActionDef | null>(null);
 
     const clientId = useRef(newCollabClientId()).current;
@@ -183,6 +185,7 @@ export default function CustomPage({
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (saving || savedWithoutReload) return;
         setSaving(true);
         setErrors({});
         try {
@@ -194,13 +197,25 @@ export default function CustomPage({
             });
             if (res.status === 422) {
                 const body = await res.json();
-                setErrors(body.errors ?? {});
+                const errs = body.errors ?? {};
+                setErrors(errs);
+                scheduleFocusFirstError(errs);
                 setSaving(false);
                 return;
             }
             if (!res.ok && res.type !== 'opaqueredirect') {
                 setErrors({ _form: t('bulkRequestFailedStatus', { status: res.status }) });
                 return;
+            }
+            if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
+                const body = (await res.json().catch(() => null)) as { saved_without_reload?: boolean; message?: string } | null;
+                if (body?.saved_without_reload) {
+                    setBaseline({ ...formData });
+                    setSavedWithoutReload(
+                        body.message || 'Changes were saved, but reloading the latest state failed. Refresh the page before submitting again.',
+                    );
+                    return;
+                }
             }
             setBaseline({ ...formData });
             router.reload();
@@ -270,6 +285,22 @@ export default function CustomPage({
                 {page.form_schema && page.form_schema.length > 0 && (
                     <form data-asaka-form="page" onSubmit={handleSubmit} className="space-y-5">
                         <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+                            {savedWithoutReload && (
+                                <div
+                                    role="status"
+                                    data-asaka-saved-without-reload="true"
+                                    className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200"
+                                >
+                                    <span>{savedWithoutReload}</span>
+                                    <button
+                                        type="button"
+                                        onClick={() => window.location.reload()}
+                                        className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800"
+                                    >
+                                        Reload
+                                    </button>
+                                </div>
+                            )}
                             {errors._form && (
                                 <p role="alert" className="mb-4 text-sm text-rose-600 dark:text-rose-400">
                                     {errors._form}
@@ -304,7 +335,7 @@ export default function CustomPage({
                             <div className="flex justify-end">
                                 <button
                                     type="submit"
-                                    disabled={saving}
+                                    disabled={saving || Boolean(savedWithoutReload)}
                                     className="inline-flex items-center gap-2 rounded-lg bg-cyan-700 px-5 py-2 text-sm font-semibold text-white shadow-xs hover:bg-cyan-800 disabled:opacity-50"
                                 >
                                     {saving ? (

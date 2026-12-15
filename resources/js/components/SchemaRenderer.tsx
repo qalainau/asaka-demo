@@ -1,3 +1,5 @@
+import CodeEditorField from '@/components/CodeEditorField';
+import PermissionMatrixField from '@/components/PermissionMatrixField';
 import {
     ArrowDown,
     ArrowUp,
@@ -35,14 +37,18 @@ import AssistantChat, { AssistantSectionContext } from '@/components/AssistantCh
 import { CollabContext, FieldCollaborationBadges } from '@/components/Collaboration';
 
 import { useDialogFocus, usePopoverFocus } from '@/lib/useDialogFocus';
+import { formatAriaLabel, formatPluralMessage } from '@/lib/a11y';
 import { asakaHeaders } from '@/lib/csrf';
+import { evaluateExpressionBool, evaluateExpressionString, type Expression } from '@/lib/expression';
 import { useFormat } from '@/lib/format';
 import { useI18n } from '@/lib/i18n';
+import { isHiddenSchemaComponent } from '@/lib/schemaPatch';
 
 export type SchemaOption = {
     value: string;
     label: string;
     color?: string;
+    group?: string;
 };
 
 export type SchemaCondition = {
@@ -85,6 +91,7 @@ export type SchemaFieldType =
     | 'color'
     | 'toggle_buttons'
     | 'slider'
+    | 'permission_matrix'
     | 'code_editor'
     | 'hidden'
     | 'custom';
@@ -130,12 +137,25 @@ export type SchemaField = {
     sub_fields?: SchemaField[];
     blocks?: SchemaBuilderBlock[];
     add_label?: string;
+    addable?: boolean;
+    deletable?: boolean;
+    duplicable?: boolean;
+    reorderable?: boolean;
+    min_items?: number;
+    max_items?: number;
     compact?: boolean;
     column_width?: string;
+    hidden_when?: Expression;
+    required_expr?: Expression;
+    disabled_expr?: Expression;
+    label_expr?: Expression;
 };
 
 export type SchemaNode = {
     kind: 'assistant' | 'section' | 'tabs' | 'tab' | 'grid' | 'wizard' | 'step' | 'fieldset' | 'split' | 'callout' | 'placeholder' | 'field';
+    type?: string;
+    hidden?: boolean;
+    props?: Record<string, unknown>;
     label?: string;
     description?: string;
     icon?: string;
@@ -150,6 +170,10 @@ export type SchemaNode = {
     visible_when?: SchemaCondition;
     required_when?: SchemaCondition;
     disabled_when?: SchemaCondition;
+    hidden_when?: Expression;
+    required_expr?: Expression;
+    disabled_expr?: Expression;
+    label_expr?: Expression;
     // A section with a save button saves its own fields on the edit page; key names it to the server.
     key?: string;
     save_button?: boolean;
@@ -253,6 +277,13 @@ export function evaluateCondition(
         default:
             return true;
     }
+}
+
+export function isNodeVisible(node: SchemaNode, values: Record<string, unknown>): boolean {
+    if (!evaluateCondition(node.visible_when, values)) return false;
+    if (node.hidden_when && evaluateExpressionBool(node.hidden_when, values)) return false;
+    if (node.field?.hidden_when && evaluateExpressionBool(node.field.hidden_when, values)) return false;
+    return true;
 }
 
 // withoutReadOnly is the values of a form without the fields that the user may
@@ -866,33 +897,46 @@ function SearchableSelect({
                     className="pointer-events-none absolute inset-0 h-full w-full opacity-0"
                 />
             )}
-            <button
-                data-asaka-trigger
-                ref={triggerRef}
-                type="button"
-                aria-haspopup="listbox"
-                aria-expanded={open} id={id} aria-labelledby={`${labelId} ${id}-value`}
-                onClick={() => {
-                    setOpen((prev) => {
-                        if (prev) setQuery('');
-                        return !prev;
-                    });
-                }}
-                className="flex w-full items-center justify-between gap-2 rounded-[var(--asaka-field-radius,8px)] border border-slate-300 bg-white px-[var(--asaka-field-px,12px)] py-[var(--asaka-field-py,8px)] text-start text-[length:var(--asaka-field-font-size,14px)] transition hover:border-slate-400 focus:border-cyan-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:hover:border-slate-600 placeholder:text-slate-500 dark:placeholder:text-slate-400"
-            >
-                <span id={`${id}-value`}
-                    className={
-                        selectedOption
-                            ? 'truncate text-slate-900 dark:text-slate-100'
-                            : 'truncate text-slate-500 dark:text-slate-400'
-                    }
+            <div className="flex items-center gap-1">
+                <button
+                    data-asaka-trigger
+                    ref={triggerRef}
+                    type="button"
+                    aria-haspopup="listbox"
+                    aria-expanded={open} id={id} aria-labelledby={`${labelId} ${id}-value`}
+                    onClick={() => {
+                        setOpen((prev) => {
+                            if (prev) setQuery('');
+                            return !prev;
+                        });
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-[var(--asaka-field-radius,8px)] border border-slate-300 bg-white px-[var(--asaka-field-px,12px)] py-[var(--asaka-field-py,8px)] text-start text-[length:var(--asaka-field-font-size,14px)] transition hover:border-slate-400 focus:border-cyan-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:hover:border-slate-600 placeholder:text-slate-500 dark:placeholder:text-slate-400"
                 >
-                    {selectedOption ? displayLabel(selectedOption) : placeholderText}
-                </span>
-                <ChevronDown
-                    className={`h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`}
-                />
-            </button>
+                    <span id={`${id}-value`}
+                        className={
+                            selectedOption
+                                ? 'truncate text-slate-900 dark:text-slate-100'
+                                : 'truncate text-slate-500 dark:text-slate-400'
+                        }
+                    >
+                        {selectedOption ? displayLabel(selectedOption) : placeholderText}
+                    </span>
+                    <ChevronDown
+                        className={`h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`}
+                    />
+                </button>
+                {!field.required && value !== '' && (
+                    <button
+                        type="button"
+                        data-asaka-clear-selection
+                        aria-label={formatAriaLabel('Clear :label', tLabel(field.label))}
+                        onClick={() => onChange('')}
+                        className="rounded-lg border border-slate-300 p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                    >
+                        <X className="h-3.5 w-3.5" />
+                    </button>
+                )}
+            </div>
 
             {open && (
                 <div ref={popoverRef} className="absolute start-0 z-50 mt-1.5 w-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
@@ -900,7 +944,8 @@ function SearchableSelect({
                         <Search className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
                         <input
                             data-asaka-search
-                            ref={inputRef} aria-label={t('searchPlaceholder')}
+                            ref={inputRef}
+                            aria-label={formatAriaLabel('Search :label', tLabel(field.label))}
                             type="text"
                             value={query}
                             onChange={(e) => setQuery(e.target.value)}
@@ -908,6 +953,19 @@ function SearchableSelect({
                             className="w-full bg-transparent text-xs text-slate-800 placeholder:text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:text-slate-100 dark:placeholder:text-slate-400"
                         />
                         {loadingRemote && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-slate-500 dark:text-slate-400" />}
+                    </div>
+                    <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+                        {loadingRemote
+                            ? ''
+                            : formatPluralMessage(
+                                  filteredOptions.length,
+                                  {
+                                      zero: 'No results for :label',
+                                      one: '1 result for :label',
+                                      other: ':count results for :label',
+                                  },
+                                  { label: tLabel(field.label) },
+                              )}
                     </div>
                     <ul role="listbox" className="max-h-56 overflow-y-auto p-1">
                         {filteredOptions.length === 0 ? (
@@ -1047,7 +1105,7 @@ function MultiSelectField({
                                         toggleOption(val);
                                     }}
                                     className="rounded hover:text-rose-600"
-                                    aria-label={t('removeNamed', { name: val })}
+                                    aria-label={formatAriaLabel('Remove :label', opt ? tLabel(opt.label) : val)}
                                 >
                                     <X className="h-3 w-3" />
                                 </button>
@@ -1076,7 +1134,8 @@ function MultiSelectField({
                             <Search className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
                             <input
                                 data-asaka-search
-                            ref={inputRef} aria-label={t('searchPlaceholder')}
+                                ref={inputRef}
+                                aria-label={formatAriaLabel('Search :label', tLabel(field.label))}
                                 type="text"
                                 value={query}
                                 onChange={(e) => setQuery(e.target.value)}
@@ -1085,6 +1144,17 @@ function MultiSelectField({
                             />
                         </div>
                     )}
+                    <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+                        {formatPluralMessage(
+                            filteredOptions.length,
+                            {
+                                zero: 'No results for :label',
+                                one: '1 result for :label',
+                                other: ':count results for :label',
+                            },
+                            { label: tLabel(field.label) },
+                        )}
+                    </div>
                     <ul className="max-h-56 overflow-y-auto p-1">
                         {filteredOptions.length === 0 ? (
                             <li className="px-3 py-4 text-center text-xs text-slate-500 dark:text-slate-400">{t('noMatches')}</li>
@@ -2082,96 +2152,6 @@ function KeyValueField({
     );
 }
 
-function CodeEditorField({
-    id,
-    labelId,
-    field,
-    value,
-    onChange,
-}: {
-    id?: string;
-    labelId?: string;
-    field: SchemaField;
-    value: unknown;
-    onChange: (val: string) => void;
-}) {
-    const { t } = useI18n();
-    const strValue =
-        typeof value === 'string'
-            ? value
-            : value && typeof value === 'object'
-              ? JSON.stringify(value, null, 2)
-              : String(value ?? '');
-    const [copied, setCopied] = useState(false);
-    const escapeTab = useRef(false);
-    const lines = Math.max(4, strValue.split('\n').length);
-
-    function handleCopy() {
-        if (navigator.clipboard) {
-            void navigator.clipboard.writeText(strValue);
-            setCopied(true);
-            window.setTimeout(() => setCopied(false), 1500);
-        }
-    }
-
-    return (
-        <div className="overflow-hidden rounded-[var(--asaka-field-radius,8px)] border border-slate-300 bg-slate-950 text-slate-100 dark:border-slate-700">
-            <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-3 py-1.5">
-                <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] font-semibold tracking-wider text-cyan-400 uppercase">
-                    {field.language || 'json'}
-                </span>
-                <button
-                    type="button"
-                    onClick={handleCopy}
-                    className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
-                >
-                    {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                    <span>{copied ? t('copied') : t('copy')}</span>
-                </button>
-            </div>
-            <div className="flex font-mono text-xs" dir="ltr">
-                <div
-                    aria-hidden="true"
-                    className="select-none border-e border-slate-800 bg-slate-900/60 px-2.5 py-2.5 text-end leading-5 text-slate-500 dark:text-slate-400"
-                >
-                    {Array.from({ length: lines }, (_, i) => (
-                        <div key={i}>{i + 1}</div>
-                    ))}
-                </div>
-                <textarea data-asaka-editor id={id} aria-labelledby={labelId}
-                    rows={Math.min(14, Math.max(5, lines))}
-                    spellCheck={false}
-                    onBlur={() => { escapeTab.current = false; }}
-                    value={strValue}
-                    onChange={(e) => { escapeTab.current = false; onChange(e.target.value); }}
-                    onKeyDown={(e) => {
-                        if (e.key === 'Escape') {
-                            if (escapeTab.current) return;
-                            escapeTab.current = true;
-                            e.preventDefault();
-                            e.stopPropagation();
-                        } else if (e.key === 'Tab' && (e.shiftKey || escapeTab.current)) {
-                            escapeTab.current = false;
-                        } else if (e.key === 'Tab') {
-                            e.preventDefault();
-                            const el = e.currentTarget;
-                            const start = el.selectionStart;
-                            const end = el.selectionEnd;
-                            const next = strValue.slice(0, start) + '  ' + strValue.slice(end);
-                            onChange(next);
-                            window.setTimeout(() => {
-                                el.selectionStart = el.selectionEnd = start + 2;
-                            }, 0);
-                        } else {
-                            escapeTab.current = false;
-                        }
-                    }}
-                    className="w-full resize-y bg-transparent px-3 py-2.5 leading-5 text-emerald-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500"
-                />
-            </div>
-        </div>
-    );
-}
 
 function BuilderField({
     id,
@@ -2373,11 +2353,21 @@ function BuilderField({
     );
 }
 
+function nextRepeaterKey(existing: Record<string, unknown>[]): string {
+    const used = new Set(existing.map((r) => String(r._key ?? '')));
+    let key = '';
+    do {
+        key = `k${Math.random().toString(36).slice(2, 6)}`;
+    } while (used.has(key) || key.length < 2);
+    return key;
+}
+
 function RepeaterField({
     id,
     labelId,
     field,
     value,
+    formErrors,
     onChange,
     t,
     tLabel,
@@ -2386,6 +2376,7 @@ function RepeaterField({
     labelId?: string;
     field: SchemaField;
     value: unknown;
+    formErrors?: Record<string, string>;
     onChange: (items: Record<string, unknown>[]) => void;
     t: (key: string, vars?: Record<string, string | number>) => string;
     tLabel: (enText: string) => string;
@@ -2393,7 +2384,17 @@ function RepeaterField({
     const fmt = useFormat();
     const formatMoney = (n: number) => fmt.money(Number.isFinite(n) ? Math.round(n) : 0, field.currency || 'USD');
     const subFields = field.sub_fields ?? [];
-    const items = useMemo(() => parseRepeaterItems(value), [value]);
+    const items = useMemo(() => {
+        const parsed = parseRepeaterItems(value);
+        return parsed.map((row, idx) =>
+            typeof row._key === 'string' && row._key.trim() !== '' ? row : { ...row, _key: `k${idx + 1}` },
+        );
+    }, [value]);
+
+    const addable = field.addable !== false && (!field.max_items || items.length < field.max_items);
+    const deletable = field.deletable !== false && (!field.min_items || items.length > field.min_items);
+    const duplicable = field.duplicable !== false && (!field.max_items || items.length < field.max_items);
+    const reorderable = field.reorderable !== false;
 
     const hasPricingCalc = useMemo(() => {
         const names = new Set(subFields.map((sf) => sf.name));
@@ -2417,8 +2418,8 @@ function RepeaterField({
               ? 'grid grid-cols-1 gap-[var(--asaka-field-gap,16px)] sm:grid-cols-3'
               : 'grid grid-cols-1 gap-[var(--asaka-field-gap,16px)] sm:grid-cols-2';
 
-    function addRow() {
-        const newRow: Record<string, unknown> = {};
+    function makeNewRow(): Record<string, unknown> {
+        const newRow: Record<string, unknown> = { _key: nextRepeaterKey(items) };
         for (const sf of subFields) {
             if (sf.type === 'checkbox' || sf.type === 'toggle') {
                 newRow[sf.name] = parseBoolValue(sf.default);
@@ -2426,7 +2427,34 @@ function RepeaterField({
                 newRow[sf.name] = sf.default !== undefined ? sf.default : '';
             }
         }
-        onChange([...items, newRow]);
+        return newRow;
+    }
+
+    function addRow() {
+        if (!addable) return;
+        onChange([...items, makeNewRow()]);
+    }
+
+    function addRowAfter(afterKey: string) {
+        if (!addable) return;
+        const idx = items.findIndex((r) => String(r._key) === afterKey);
+        if (idx < 0) {
+            addRow();
+            return;
+        }
+        const next = [...items];
+        next.splice(idx + 1, 0, makeNewRow());
+        onChange(next);
+    }
+
+    function duplicateRow(itemKey: string) {
+        if (!duplicable) return;
+        const idx = items.findIndex((r) => String(r._key) === itemKey);
+        if (idx < 0) return;
+        const copy = { ...items[idx], _key: nextRepeaterKey(items) };
+        const next = [...items];
+        next.splice(idx + 1, 0, copy);
+        onChange(next);
     }
 
     function updateRow(idx: number, subName: string, subVal: unknown) {
@@ -2435,6 +2463,7 @@ function RepeaterField({
     }
 
     function moveRow(idx: number, dir: -1 | 1) {
+        if (!reorderable) return;
         const target = idx + dir;
         if (target < 0 || target >= items.length) return;
         const next = [...items];
@@ -2445,6 +2474,7 @@ function RepeaterField({
     }
 
     function removeRow(idx: number) {
+        if (!deletable) return;
         onChange(items.filter((_, i) => i !== idx));
     }
 
@@ -2622,14 +2652,16 @@ function RepeaterField({
             ) : (
                 <div className="space-y-2.5">
                     {items.map((row, idx) => {
+                        const itemKey = String(row._key ?? `k${idx + 1}`);
                         const rowSubtotal = hasPricingCalc
                             ? Number(row.qty ?? 0) * Number(row.unit_price ?? 0)
                             : 0;
 
                         return (
                             <div
-                                key={idx}
+                                key={itemKey}
                                 data-asaka-row={idx}
+                                data-asaka-row-key={itemKey}
                                 className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900/70"
                             >
                                 <div className="mb-2.5 flex items-center justify-between gap-2 border-b border-slate-100 pb-2 dark:border-slate-800">
@@ -2647,45 +2679,81 @@ function RepeaterField({
                                         )}
                                     </div>
                                     <div className="flex items-center gap-1">
-                                        <button
-                                            type="button"
-                                            title={t('moveUp')}
-                                            disabled={idx === 0}
-                                            onClick={() => moveRow(idx, -1)}
-                                            className="rounded-md p-1 text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30 dark:hover:bg-slate-800 dark:hover:text-slate-200 dark:text-slate-400"
-                                        >
-                                            <ArrowUp className="h-3.5 w-3.5" />
-                                        </button>
-                                        <button
-                                            type="button"
-                                            title={t('moveDown')}
-                                            disabled={idx === items.length - 1}
-                                            onClick={() => moveRow(idx, 1)}
-                                            className="rounded-md p-1 text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30 dark:hover:bg-slate-800 dark:hover:text-slate-200 dark:text-slate-400"
-                                        >
-                                            <ArrowDown className="h-3.5 w-3.5" />
-                                        </button>
-                                        <button
-                                            type="button"
-                                            title={t('removeItem')}
-                                            data-asaka-remove-row
-                                            onClick={() => removeRow(idx)}
-                                            className="rounded-md p-1 text-slate-500 transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400 dark:text-slate-400"
-                                        >
-                                            <Trash2 className="h-3.5 w-3.5" />
-                                        </button>
+                                        {addable && (
+                                            <button
+                                                type="button"
+                                                title={t('addItem')}
+                                                aria-label={formatAriaLabel('Insert after :label', `${tLabel(field.label)} #${idx + 1}`)}
+                                                data-asaka-insert-after={itemKey}
+                                                onClick={() => addRowAfter(itemKey)}
+                                                className="rounded-md p-1 text-slate-500 transition hover:bg-slate-100 hover:text-cyan-700 dark:hover:bg-slate-800 dark:hover:text-cyan-300 dark:text-slate-400"
+                                            >
+                                                <Plus className="h-3.5 w-3.5" />
+                                            </button>
+                                        )}
+                                        {duplicable && (
+                                            <button
+                                                type="button"
+                                                title="Duplicate"
+                                                aria-label={formatAriaLabel('Duplicate :label', `${tLabel(field.label)} #${idx + 1}`)}
+                                                data-asaka-duplicate-row={itemKey}
+                                                onClick={() => duplicateRow(itemKey)}
+                                                className="rounded-md p-1 text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 dark:text-slate-400"
+                                            >
+                                                <Copy className="h-3.5 w-3.5" />
+                                            </button>
+                                        )}
+                                        {reorderable && (
+                                            <>
+                                                <button
+                                                    type="button"
+                                                    title={t('moveUp')}
+                                                    disabled={idx === 0}
+                                                    onClick={() => moveRow(idx, -1)}
+                                                    className="rounded-md p-1 text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30 dark:hover:bg-slate-800 dark:hover:text-slate-200 dark:text-slate-400"
+                                                >
+                                                    <ArrowUp className="h-3.5 w-3.5" />
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    title={t('moveDown')}
+                                                    disabled={idx === items.length - 1}
+                                                    onClick={() => moveRow(idx, 1)}
+                                                    className="rounded-md p-1 text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30 dark:hover:bg-slate-800 dark:hover:text-slate-200 dark:text-slate-400"
+                                                >
+                                                    <ArrowDown className="h-3.5 w-3.5" />
+                                                </button>
+                                            </>
+                                        )}
+                                        {deletable && (
+                                            <button
+                                                type="button"
+                                                title={t('removeItem')}
+                                                aria-label={formatAriaLabel('Remove :label', `${tLabel(field.label)} #${idx + 1}`)}
+                                                data-asaka-remove-row
+                                                onClick={() => removeRow(idx)}
+                                                className="rounded-md p-1 text-slate-500 transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400 dark:text-slate-400"
+                                            >
+                                                <Trash2 className="h-3.5 w-3.5" />
+                                            </button>
+                                        )}
                                     </div>
                                 </div>
 
                                 <div className={subGridClass}>
-                                    {subFields.map((sf) => (
-                                        <div key={sf.name}>
+                                    {subFields.map((sf) => {
+                                        const errKey = `${field.name}.${itemKey}.${sf.name}`;
+                                        const subErr = formErrors?.[errKey];
+                                        return (
+                                        <div key={sf.name} data-asaka-error-wrapper={errKey}>
                                             <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
                                                 {tLabel(sf.label)}
                                                 {sf.required && <span className="ms-0.5 text-rose-500">*</span>}
                                             </label>
                                             {sf.type === 'select' ? (
                                                 <select
+                                                    data-asaka-error-key={errKey}
+                                                    aria-invalid={Boolean(subErr) || undefined}
                                                     aria-label={`${tLabel(field.label)} ${idx + 1} ${tLabel(sf.label)}`}
                                                     required={sf.required}
                                                     value={String(row[sf.name] ?? '')}
@@ -2701,6 +2769,8 @@ function RepeaterField({
                                             ) : sf.type === 'checkbox' || sf.type === 'toggle' ? (
                                                 <label className="inline-flex cursor-pointer items-center gap-2 py-1 text-xs text-slate-700 dark:text-slate-300">
                                                     <input
+                                                        data-asaka-error-key={errKey}
+                                                        aria-invalid={Boolean(subErr) || undefined}
                                                         aria-label={`${tLabel(field.label)} ${idx + 1} ${tLabel(sf.label)}`}
                                                         type="checkbox"
                                                         checked={parseBoolValue(row[sf.name])}
@@ -2711,6 +2781,8 @@ function RepeaterField({
                                                 </label>
                                             ) : (
                                                 <input
+                                                    data-asaka-error-key={errKey}
+                                                    aria-invalid={Boolean(subErr) || undefined}
                                                     aria-label={`${tLabel(field.label)} ${idx + 1} ${tLabel(sf.label)}`}
                                                     type={sf.type === 'number' || sf.type === 'date' || sf.type === 'email' ? sf.type : 'text'}
                                                     required={sf.required}
@@ -2720,8 +2792,14 @@ function RepeaterField({
                                                     className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-cyan-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 dark:border-slate-700 dark:bg-slate-800 placeholder:text-slate-500 dark:placeholder:text-slate-400"
                                                 />
                                             )}
+                                            {subErr && (
+                                                <p role="alert" className="mt-1 text-xs text-rose-600 dark:text-rose-400">
+                                                    {subErr}
+                                                </p>
+                                            )}
                                         </div>
-                                    ))}
+                                        );
+                                    })}
                                 </div>
                             </div>
                         );
@@ -2730,15 +2808,17 @@ function RepeaterField({
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                <button
-                    type="button"
-                    data-asaka-add-row
-                    onClick={addRow}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-cyan-400 bg-cyan-50/70 px-3 py-1.5 text-xs font-semibold text-cyan-700 transition hover:bg-cyan-100/80 dark:border-cyan-800 dark:bg-cyan-950/40 dark:text-cyan-300 dark:hover:bg-cyan-950/70"
-                >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>{field.add_label ? tLabel(field.add_label) : t('addItem')}</span>
-                </button>
+                {addable && (
+                    <button
+                        type="button"
+                        data-asaka-add-row
+                        onClick={addRow}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-cyan-400 bg-cyan-50/70 px-3 py-1.5 text-xs font-semibold text-cyan-700 transition hover:bg-cyan-100/80 dark:border-cyan-800 dark:bg-cyan-950/40 dark:text-cyan-300 dark:hover:bg-cyan-950/70"
+                    >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>{field.add_label ? tLabel(field.add_label) : t('addItem')}</span>
+                    </button>
+                )}
 
                 {hasPricingCalc && (
                     <div className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/80 px-3 py-1.5 text-xs dark:border-emerald-900/70 dark:bg-emerald-950/40">
@@ -2919,7 +2999,7 @@ function TabsNodeView({
     fieldAddon,
 }: Omit<InternalRendererProps, 'nodes'> & { node: SchemaNode }) {
     const visibleTabs = (node.children ?? []).filter(
-        (child) => child.kind === 'tab' && evaluateCondition(child.visible_when, formValues),
+        (child) => child.kind === 'tab' && isNodeVisible(child, formValues),
     );
     const [activeIdx, setActiveIdx] = useState(0);
 
@@ -3017,7 +3097,7 @@ function FieldNodeView({
             ? `${prefix}/${resourceSlug}/_api/options/${field.name}`
             : undefined;
     const selfLabeled = field.type === 'checkbox' || field.type === 'toggle';
-    const LabelTag = ['checkbox_list', 'radio', 'toggle_buttons', 'rich_editor', 'key_value', 'builder', 'repeater', 'custom'].includes(field.type) ? 'div' : 'label';
+    const LabelTag = ['checkbox_list', 'radio', 'toggle_buttons', 'rich_editor', 'key_value', 'builder', 'repeater', 'permission_matrix', 'custom'].includes(field.type) ? 'div' : 'label';
 
     const CustomComp =
         field.type === 'custom' && field.custom_component ? getAsakaField(field.custom_component) : undefined;
@@ -3143,6 +3223,14 @@ function FieldNodeView({
                     value={formValues[field.name]}
                     onChange={(obj) => onChange(field.name, obj)}
                 />
+            ) : field.type === 'permission_matrix' ? (
+                <PermissionMatrixField
+                    id={fieldId} labelId={`${fieldId}-label`}
+                    value={formValues[field.name]}
+                    options={field.options}
+                    disabled={field.disabled || field.read_only || field.not_editable}
+                    onChange={(val) => onChange(field.name, val)}
+                />
             ) : field.type === 'code_editor' ? (
                 <CodeEditorField
                     id={fieldId} labelId={`${fieldId}-label`}
@@ -3155,6 +3243,7 @@ function FieldNodeView({
                     id={fieldId} labelId={`${fieldId}-label`}
                     field={field}
                     value={formValues[field.name]}
+                    formErrors={formErrors}
                     onChange={(items) => onChange(field.name, items)}
                     t={t}
                     tLabel={tLabel}
@@ -3340,7 +3429,7 @@ function WizardNodeView({
     resourceSlug,
     fieldAddon,
 }: Omit<InternalRendererProps, 'nodes'> & { node: SchemaNode }) {
-    const steps = (node.children ?? []).filter((s) => evaluateCondition(s.visible_when, formValues));
+    const steps = (node.children ?? []).filter((s) => isNodeVisible(s, formValues));
     const [activeStep, setActiveStep] = useState(0);
     if (steps.length === 0) return null;
     const current = steps[Math.min(activeStep, steps.length - 1)];
@@ -3437,7 +3526,7 @@ function CollapsibleSectionNodeView({
 }: Omit<InternalRendererProps, 'nodes'> & { node: SchemaNode }) {
     const [collapsed, setCollapsed] = useState(Boolean(node.collapsed));
     const sectionSave = useContext(SectionSaveContext);
-    const children = (node.children ?? []).filter((child) => evaluateCondition(child.visible_when, formValues));
+    const children = (node.children ?? []).filter((child) => isNodeVisible(child, formValues));
     if (children.length === 1 && children[0].kind === 'assistant') {
         return (
             <AssistantSectionContext.Provider value={null}>
@@ -3530,7 +3619,10 @@ function SchemaNodeView({
     resourceSlug,
     fieldAddon,
 }: Omit<InternalRendererProps, 'nodes'> & { node: SchemaNode }) {
-    if (!evaluateCondition(node.visible_when, formValues)) {
+    if (isHiddenSchemaComponent(node)) {
+        return <div data-asaka-hidden-placeholder={node.key} hidden />;
+    }
+    if (!isNodeVisible(node, formValues)) {
         return null;
     }
 
@@ -3704,11 +3796,28 @@ function SchemaNodeView({
                 </div>
             );
 
-        case 'field':
+        case 'field': {
             if (!node.field) return null;
+            const dynamicRequired =
+                node.field.required ||
+                Boolean(node.required_when && evaluateCondition(node.required_when, formValues)) ||
+                Boolean(node.required_expr && evaluateExpressionBool(node.required_expr, formValues)) ||
+                Boolean(node.field.required_expr && evaluateExpressionBool(node.field.required_expr, formValues));
+            const dynamicDisabled =
+                Boolean(node.field.disabled) ||
+                Boolean(node.disabled_when && evaluateCondition(node.disabled_when, formValues)) ||
+                Boolean(node.disabled_expr && evaluateExpressionBool(node.disabled_expr, formValues)) ||
+                Boolean(node.field.disabled_expr && evaluateExpressionBool(node.field.disabled_expr, formValues));
+            const labelExpr = node.label_expr ?? node.field.label_expr;
+            const dynamicLabel = labelExpr ? evaluateExpressionString(labelExpr, formValues) || node.field.label : node.field.label;
             return (
                 <FieldNodeView
-                    field={{ ...node.field, required: node.field.required || Boolean(node.required_when && evaluateCondition(node.required_when, formValues)), disabled: node.field.disabled || Boolean(node.disabled_when && evaluateCondition(node.disabled_when, formValues)) }}
+                    field={{
+                        ...node.field,
+                        label: dynamicLabel,
+                        required: dynamicRequired,
+                        disabled: dynamicDisabled,
+                    }}
                     formValues={formValues}
                     formErrors={formErrors}
                     relationOptions={relationOptions}
@@ -3720,6 +3829,7 @@ function SchemaNodeView({
                     fieldAddon={fieldAddon}
                 />
             );
+        }
 
         default:
             return null;
