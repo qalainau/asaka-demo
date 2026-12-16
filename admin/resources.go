@@ -29,6 +29,7 @@ func NewPanel() *asaka.Panel {
 	return p.
 		// A public demo: nobody signs in, so every route is open. Do not copy this to a real app.
 		WithoutAuth().
+		WithLoginLogs(asaka.LoginLogConfig{RegisterResource: true}).
 		// A public demo: one bulk action runs on at most 1000 rows.
 		WithBulkLimit(1000).
 		WithCollaboration(asaka.CollaborationConfig{
