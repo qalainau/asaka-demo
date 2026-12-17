@@ -47,6 +47,26 @@ go run .
 
 Open `http://127.0.0.1:8000/admin`.
 
+### Run with Laravel Herd
+
+Laravel Herd 2.4 or later serves Laravel for Go apps. After running `cp .env.example .env`, pointing `DATABASE_URL` at a local PostgreSQL database, and running `npm install` and `go run . migrate --seed`, run this in the project folder:
+
+```bash
+herd link asaka-demo
+```
+
+`herd link` rewrites `APP_URL` in `.env` to the `.test` address. Open `http://asaka-demo.test/admin`.
+
+When the site is first visited, Herd starts `laravel dev`: the server, a queue worker, and the Vite dev server. It rebuilds the Go server when a `.go` file, `go.mod`, `go.sum`, or `.env` changes.
+
+```bash
+# Stop the processes
+herd processes:stop app
+
+# Read their output
+herd processes:output app
+```
+
 ### Useful Commands
 
 ```bash
