@@ -70,6 +70,7 @@ func NewPanel() *asaka.Panel {
 - **Multi-tenancy**: `p.WithTenancy("tenant_id", asaka.TenantConfig{Label: "Workspace", ListTenants: ...})` or `p.WithTenantScope("tenant_id", resolver)`. Tenants fail closed when unresolved.
 - **User role assignments**: add `asaka.UserRolesTab()` to the User Resource's `Relations` and seed the first super admin with `EnsureRole` / `AssignRole`. Requires `WithRBAC`; only super admins or explicit `roles.update` managers may attach/detach, and only super admins may change super admin assignments (the last assignment is protected).
 - **Opt-in RBAC**: `p.WithRBAC(asaka.RBACConfig{Enabled: true, SuperAdminRole: "super_admin", RegisterRolesResource: true})`.
+- **Authentication audit logs**: `p.WithLoginLogs(asaka.LoginLogConfig{RegisterResource: true})` records `login_succeeded`, `login_failed`, `login_rate_limited`, `logout`, and `password_reset` into `asaka_login_logs` (managed by `asaka.Package`) with `ip_address`, `user_agent`, `request_id`, `email`, `user_id`, and `reason` (never passwords), mounts the read-only `Access Control › Login Logs` resource, supports `OnEvent` hooks and `RecordLoginLog` for custom guards, and prunes old rows via `p.PruneLoginLogs(ctx, olderThan)`.
 - **Saved views & record history**: `p.WithSavedViews(asaka.SavedViewsConfig{Enabled: true})`, `p.EnableActivityLog = true`, `p.WithRecordHistory(true)` (needs `activity_logs.changes` column).
 - **Realtime collaboration (presence, comments, live editing)**: `p.WithCollaboration(asaka.CollaborationConfig{Presence: true, Comments: true, LiveFields: true})` (adds `asaka_comments` via `asaka.Package`; optional `Viewer`, `Directory`, `CanComment`, `CanDeleteComment` hooks; per-resource/page opt-outs `DisablePresence`, `DisableComments`, `DisableLiveFields`).
 - **Queued CSV & private uploads**: `p.WithQueuedCSV()`, `p.WithUploadDisk("s3")` (disk must be private, never `Public: true`).
@@ -266,3 +267,13 @@ Stable hooks added: `data-asaka-search-option`, `data-asaka-custom-missing`, `da
 - **PII-Masked Staging Backups**: Tag fields with `.MakeSensitive()` or `.WithMask(fn)` and download `GET {prefix}/backup.sql.gz?mask=1`.
 - **Operations Manual & CSV Prototype Scaffold**: `laravel asaka:manual [--out=docs/manual.md]` / `GET {prefix}/manual.md` and `asaka from-csv <table> <file.csv> [--out=.] [--force]` (`asaka.ScaffoldFromCSV`).
 - **Panel Plugin API (`Panel.Plugin`)**: Implement `asaka.Plugin` (and optional `asaka.RoutePlugin`) to bundle resources, pages, settings, widgets, and routes into a single `panel.Plugin(...)` call.
+
+### Security update notice (v0.58+)
+
+Use `panel.WithSecurityUpdates(asaka.SecurityUpdates{Authorize: func(r *web.Request) bool { return isAdministrator(r) }})` to check the running binary against the Go vulnerability database. RBAC needs `system.security.view`. `OnlyWhenAffected` hides healthy notices; `/system/security` stays available. Checks are asynchronous on authorized visits; doctor checks synchronously. Rebuild and redeploy after fixes; use govulncheck in CI for reachability.
+
+### Sign-in protection (v0.59)
+`Accounts.AccountFailureLimit` defaults to 20 failures across IPs per hour; zero uses defaults, negative disables it. `AccountFailureWindow` sets the window. Password reset and successful login clear the counter.
+`WithLoginAttackAlerts(LoginAttackAlerts{Window, Failures, DistinctAccounts, Cooldown})` requires external notifiers and detects panel-wide spraying in process memory.
+`Accounts.RequireTwoFactor` requires confirmed TOTP for panel sessions, with setup at Profile → Security. API/MCP tokens are unaffected. `TwoFactorIssuer` defaults to panel title.
+Run package migrations for `asaka_two_factor`. Password reset preserves 2FA; use a single-use recovery code or ask an administrator to verify identity and delete the user's 2FA row.
