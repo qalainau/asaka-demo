@@ -20,6 +20,7 @@ import WidgetRenderer, { type WidgetPayload } from '@/components/WidgetRenderer'
 import { scheduleFocusFirstError } from '@/lib/a11y';
 import { asakaHeaders } from '@/lib/csrf';
 import { useI18n } from '@/lib/i18n';
+import { valueToString } from '@/lib/string';
 
 type PageDef = {
     slug: string;
@@ -85,14 +86,19 @@ export default function CustomPage({
     const docFieldTypes = useMemo(() => {
         const map: Record<string, 'rich_editor' | 'markdown_editor'> = {};
         for (const f of collectFieldsFromSchema(page.form_schema ?? [])) {
-            if ((f.type === 'rich_editor' || f.type === 'markdown_editor') && !f.not_editable && !f.disabled && !f.read_only) {
+            if (
+                (f.type === 'rich_editor' || f.type === 'markdown_editor') &&
+                !f.not_editable &&
+                !f.disabled &&
+                !f.read_only
+            ) {
                 map[f.name] = f.type;
             }
         }
         return map;
     }, [page.form_schema]);
 
-    const getDocValue = useCallback((field: string) => String(formRef.current.formData[field] ?? ''), []);
+    const getDocValue = useCallback((field: string) => valueToString(formRef.current.formData[field] ?? ''), []);
     const applyDocValue = useCallback((field: string, merged: string) => {
         setFormData((prev) => ({ ...prev, [field]: merged }));
     }, []);
@@ -208,11 +214,15 @@ export default function CustomPage({
                 return;
             }
             if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
-                const body = (await res.json().catch(() => null)) as { saved_without_reload?: boolean; message?: string } | null;
+                const body = (await res.json().catch(() => null)) as {
+                    saved_without_reload?: boolean;
+                    message?: string;
+                } | null;
                 if (body?.saved_without_reload) {
                     setBaseline({ ...formData });
                     setSavedWithoutReload(
-                        body.message || 'Changes were saved, but reloading the latest state failed. Refresh the page before submitting again.',
+                        body.message ||
+                            'Changes were saved, but reloading the latest state failed. Refresh the page before submitting again.',
                     );
                     return;
                 }
@@ -351,11 +361,7 @@ export default function CustomPage({
                 )}
 
                 {commentsEnabled && (
-                    <CommentsPanel
-                        prefix={panel.prefix}
-                        target={targetKey}
-                        viewer={panel.collaboration?.viewer}
-                    />
+                    <CommentsPanel prefix={panel.prefix} target={targetKey} viewer={panel.collaboration?.viewer} />
                 )}
             </div>
         </AdminLayout>

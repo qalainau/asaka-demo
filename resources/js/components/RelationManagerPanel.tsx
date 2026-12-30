@@ -5,11 +5,12 @@ import SchemaRenderer, { type SchemaField, type SchemaNode, type SchemaOption } 
 import { useDialogFocus } from '@/lib/useDialogFocus';
 import { asakaHeaders } from '@/lib/csrf';
 import { useI18n } from '@/lib/i18n';
+import { valueToString } from '@/lib/string';
 
 export type RelationTabDef = {
     slug: string;
     label: string;
-    type?: 'has_many' | 'belongs_to_many' | 'has_one' | string;
+    type?: string;
     columns: { name: string; label: string; type?: string }[];
     fields?: SchemaField[];
     form_schema?: SchemaNode[];
@@ -130,7 +131,7 @@ export default function RelationManagerPanel({
             }
             setModalMode(null);
             setActionError('');
-            fetchRecords();
+            void fetchRecords();
         } finally {
             setSaving(false);
         }
@@ -144,13 +145,14 @@ export default function RelationManagerPanel({
             const res = await fetch(url, { method: 'DELETE', headers: asakaHeaders(false) });
             if (!res.ok) {
                 const body = await res.json().catch(() => ({}));
-                const message = typeof body.error === 'string' ? body.error : Object.values(body.errors ?? {}).join(' ');
+                const message =
+                    typeof body.error === 'string' ? body.error : Object.values(body.errors ?? {}).join(' ');
                 setActionError(message || t('relRequestFailed'));
             }
         } catch {
             setActionError(t('relRequestFailed'));
         }
-        fetchRecords();
+        void fetchRecords();
     };
 
     const handleDelete = async (childId: number) => {
@@ -214,7 +216,10 @@ export default function RelationManagerPanel({
             </div>
 
             {actionError && (
-                <p role="alert" className="border-b border-slate-200 px-4 py-2 text-sm text-rose-700 dark:border-slate-800 dark:text-rose-400">
+                <p
+                    role="alert"
+                    className="border-b border-slate-200 px-4 py-2 text-sm text-rose-700 dark:border-slate-800 dark:text-rose-400"
+                >
                     {actionError}
                 </p>
             )}
@@ -236,13 +241,19 @@ export default function RelationManagerPanel({
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                         {loading && records.length === 0 ? (
                             <tr>
-                                <td colSpan={relation.columns.length + 1} className="px-4 !py-6 text-center text-slate-500 dark:text-slate-400">
+                                <td
+                                    colSpan={relation.columns.length + 1}
+                                    className="px-4 !py-6 text-center text-slate-500 dark:text-slate-400"
+                                >
                                     {t('loadingEllipsis')}
                                 </td>
                             </tr>
                         ) : records.length === 0 ? (
                             <tr>
-                                <td colSpan={relation.columns.length + 1} className="px-4 !py-6 text-center text-slate-500 dark:text-slate-400">
+                                <td
+                                    colSpan={relation.columns.length + 1}
+                                    className="px-4 !py-6 text-center text-slate-500 dark:text-slate-400"
+                                >
                                     {t('relNone')}
                                 </td>
                             </tr>
@@ -253,7 +264,7 @@ export default function RelationManagerPanel({
                                     <tr key={cid} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                                         {relation.columns.map((c) => (
                                             <td key={c.name} className="px-4 py-2.5 text-slate-700 dark:text-slate-200">
-                                                {String(rec[c.name] ?? '—')}
+                                                {valueToString(rec[c.name] ?? '—')}
                                             </td>
                                         ))}
                                         {(relation.can_update || relation.can_delete || relation.can_detach) && (
@@ -303,7 +314,11 @@ export default function RelationManagerPanel({
             {modalMode && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
                     <form
-                        ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={dialogTitleId} tabIndex={-1}
+                        ref={dialogRef}
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby={dialogTitleId}
+                        tabIndex={-1}
                         onSubmit={handleSave}
                         className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
                     >
@@ -316,7 +331,8 @@ export default function RelationManagerPanel({
                                       : t('relAddTitle', { label: tLabel(relation.label) })}
                             </h3>
                             <button
-                                aria-label={t('close')} type="button"
+                                aria-label={t('close')}
+                                type="button"
                                 onClick={() => setModalMode(null)}
                                 className="rounded p-1 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 dark:text-slate-400"
                             >

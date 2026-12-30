@@ -131,10 +131,7 @@ test.describe('Asaka E2E Smoke Tests', () => {
         errors.assertClean();
     });
 
-    test('notification bell opens drawer and SSE stream responds with text/event-stream', async ({
-        page,
-        baseURL,
-    }) => {
+    test('notification bell opens drawer and SSE stream responds with text/event-stream', async ({ page, baseURL }) => {
         const errors = attachErrorListeners(page);
 
         await page.goto('/admin', { waitUntil: 'networkidle' });

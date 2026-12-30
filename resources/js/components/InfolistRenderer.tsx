@@ -7,6 +7,7 @@ import AssistantChat, { AssistantSectionContext } from '@/components/AssistantCh
 import type { SchemaCondition } from '@/components/SchemaRenderer';
 import { useFormat } from '@/lib/format';
 import { useI18n } from '@/lib/i18n';
+import { valueToString } from '@/lib/string';
 
 export type InfolistEntry = {
     name: string;
@@ -60,7 +61,7 @@ const BADGE_MAP: Record<string, string> = {
 function evalCond(cond: SchemaCondition | undefined, record: Record<string, unknown>): boolean {
     if (!cond) return true;
     const raw = record[cond.field];
-    const str = raw === null || raw === undefined ? '' : String(raw);
+    const str = raw === null || raw === undefined ? '' : valueToString(raw);
     if (cond.op === '==') return str === cond.value;
     if (cond.op === '!=') return str !== cond.value;
     return true;
@@ -73,7 +74,7 @@ function CopyButton({ value }: { value: string }) {
         <button
             type="button"
             onClick={() => {
-                navigator.clipboard?.writeText(value);
+                void navigator.clipboard?.writeText(value);
                 setCopied(true);
                 window.setTimeout(() => setCopied(false), 1500);
             }}
@@ -120,7 +121,7 @@ function EntryValue({ entry, record }: { entry: InfolistEntry; record: Record<st
         const size = entry.size || 64;
         return (
             <img
-                src={String(raw)}
+                src={valueToString(raw)}
                 alt={tLabel(entry.label)}
                 style={{ width: size, height: size }}
                 className={`object-cover ring-1 ring-slate-200 dark:ring-slate-700 ${entry.circular ? 'rounded-full' : 'rounded-lg'}`}
@@ -129,10 +130,13 @@ function EntryValue({ entry, record }: { entry: InfolistEntry; record: Record<st
     }
 
     if (entry.type === 'color') {
-        const hex = String(raw);
+        const hex = valueToString(raw);
         return (
             <span className="inline-flex items-center gap-2 text-sm font-mono text-slate-800 dark:text-slate-200">
-                <span className="h-5 w-5 rounded-md border border-slate-300 shadow-xs" style={{ backgroundColor: hex }} />
+                <span
+                    className="h-5 w-5 rounded-md border border-slate-300 shadow-xs"
+                    style={{ backgroundColor: hex }}
+                />
                 {hex}
                 {entry.copyable && <CopyButton value={hex} />}
             </span>
@@ -143,7 +147,7 @@ function EntryValue({ entry, record }: { entry: InfolistEntry; record: Record<st
         const num = Number(raw);
         // A prefix or suffix the app set is kept as it is; otherwise the currency decides the symbol.
         const formatted = !Number.isFinite(num)
-            ? String(raw)
+            ? valueToString(raw)
             : entry.prefix || entry.suffix
               ? `${entry.prefix || ''}${fmt.number(num, { maximumFractionDigits: 3 })}${entry.suffix || ''}`
               : fmt.money(num, entry.currency || 'USD');
@@ -156,11 +160,13 @@ function EntryValue({ entry, record }: { entry: InfolistEntry; record: Record<st
     }
 
     if (entry.type === 'badge' || entry.badge) {
-        const key = String(raw);
+        const key = valueToString(raw);
         const color = entry.colors?.[key] || entry.color || 'default';
         const label = tLabel(entry.labels?.[key] || key);
         return (
-            <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${BADGE_MAP[color] ?? BADGE_MAP.default}`}>
+            <span
+                className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${BADGE_MAP[color] ?? BADGE_MAP.default}`}
+            >
                 {label}
             </span>
         );
@@ -189,7 +195,7 @@ function EntryValue({ entry, record }: { entry: InfolistEntry; record: Record<st
                                     {k}
                                 </td>
                                 <td className="px-3 py-2 font-mono text-slate-800 dark:text-slate-200">
-                                    {String(v ?? '')}
+                                    {valueToString(v ?? '')}
                                 </td>
                             </tr>
                         ))}
@@ -243,7 +249,7 @@ function EntryValue({ entry, record }: { entry: InfolistEntry; record: Record<st
         );
     }
 
-    const shown = entry.type === 'date' ? fmt.dateAuto(raw) : String(raw);
+    const shown = entry.type === 'date' ? fmt.dateAuto(raw) : valueToString(raw);
     let text = `${entry.prefix || ''}${shown}${entry.suffix || ''}`;
     if (entry.limit && text.length > entry.limit) {
         text = text.slice(0, entry.limit) + '…';
@@ -260,13 +266,15 @@ function EntryValue({ entry, record }: { entry: InfolistEntry; record: Record<st
             {entry.open_in_new_tab && <ExternalLink className="h-3.5 w-3.5" />}
         </a>
     ) : (
-        <span className="whitespace-pre-wrap text-sm text-slate-900 dark:text-slate-100"><bdi>{text}</bdi></span>
+        <span className="whitespace-pre-wrap text-sm text-slate-900 dark:text-slate-100">
+            <bdi>{text}</bdi>
+        </span>
     );
 
     return (
         <span className="inline-flex items-center">
             {content}
-            {entry.copyable && <CopyButton value={String(raw)} />}
+            {entry.copyable && <CopyButton value={valueToString(raw)} />}
         </span>
     );
 }
@@ -316,7 +324,8 @@ function SectionNode({ node, record }: { node: InfolistNode; record: Record<stri
         );
     }
     const cols = node.columns || 2;
-    const gridCls = cols === 1 ? 'grid-cols-1' : cols === 3 ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2';
+    const gridCls =
+        cols === 1 ? 'grid-cols-1' : cols === 3 ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2';
 
     return (
         <div className="rounded-xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
@@ -331,12 +340,20 @@ function SectionNode({ node, record }: { node: InfolistNode; record: Record<stri
                         {(node.label || node.collapsible) && (
                             <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
                                 {node.collapsible ? (
-                                    <button type="button" aria-expanded={!collapsed}
-                                        onClick={(e) => { e.stopPropagation(); setCollapsed((c) => !c); }}
-                                        className="text-start focus-visible:ring-2 focus-visible:ring-cyan-500">
+                                    <button
+                                        type="button"
+                                        aria-expanded={!collapsed}
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            setCollapsed((c) => !c);
+                                        }}
+                                        className="text-start focus-visible:ring-2 focus-visible:ring-cyan-500"
+                                    >
                                         <bdi>{tLabel(node.label || node.description || '')}</bdi>
                                     </button>
-                                ) : <bdi>{tLabel(node.label || '')}</bdi>}
+                                ) : (
+                                    <bdi>{tLabel(node.label || '')}</bdi>
+                                )}
                             </h3>
                         )}
                         {node.description && (!node.collapsible || node.label) && (
@@ -347,14 +364,20 @@ function SectionNode({ node, record }: { node: InfolistNode; record: Record<stri
                     </div>
                     {node.collapsible && (
                         <span className="text-slate-500 dark:text-slate-400">
-                            {collapsed ? <ChevronRight className="h-4 w-4 rtl:rotate-180" /> : <ChevronDown className="h-4 w-4" />}
+                            {collapsed ? (
+                                <ChevronRight className="h-4 w-4 rtl:rotate-180" />
+                            ) : (
+                                <ChevronDown className="h-4 w-4" />
+                            )}
                         </span>
                     )}
                 </div>
             )}
             {!collapsed && (
                 <AssistantSectionContext.Provider value={{ label: node.label }}>
-                    <div className={`grid gap-x-[var(--asaka-grid-gap-x,16px)] gap-y-[var(--asaka-grid-gap-y,16px)] p-5 ${gridCls}`}>
+                    <div
+                        className={`grid gap-x-[var(--asaka-grid-gap-x,16px)] gap-y-[var(--asaka-grid-gap-y,16px)] p-5 ${gridCls}`}
+                    >
                         {children.map((child, idx) => (
                             <NodeSwitch key={idx} node={child} record={record} />
                         ))}
@@ -400,9 +423,12 @@ function NodeSwitch({ node, record }: { node: InfolistNode; record: Record<strin
     }
     if (node.kind === 'grid') {
         const cols = node.columns || 2;
-        const gridCls = cols === 1 ? 'grid-cols-1' : cols === 3 ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2';
+        const gridCls =
+            cols === 1 ? 'grid-cols-1' : cols === 3 ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2';
         return (
-            <div className={`col-span-full grid gap-x-[var(--asaka-grid-gap-x,16px)] gap-y-[var(--asaka-grid-gap-y,16px)] ${gridCls}`}>
+            <div
+                className={`col-span-full grid gap-x-[var(--asaka-grid-gap-x,16px)] gap-y-[var(--asaka-grid-gap-y,16px)] ${gridCls}`}
+            >
                 {(node.children ?? []).map((c, i) => (
                     <NodeSwitch key={i} node={c} record={record} />
                 ))}

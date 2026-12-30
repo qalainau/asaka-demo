@@ -58,7 +58,7 @@ export default function ResourceCreate({
         for (const f of resource.fields ?? []) {
             if (f.default !== undefined) init[f.name] = f.default;
         }
-        return { ...init, ...(initial_values ?? {}) };
+        return { ...init, ...initial_values };
     });
     const { t, tLabel } = useI18n();
     // The baseline of the unsaved warning: the form as it opened. A copy starts
@@ -78,7 +78,14 @@ export default function ResourceCreate({
             : (resource.fields ?? []).map((f) => ({ kind: 'field', field: f })),
     );
 
-    const validation = useLiveValidation(`${panel.prefix}/${resource.slug}`, "POST", resource.live_validation !== false && !saving, formData, setErrors, nodes);
+    const validation = useLiveValidation(
+        `${panel.prefix}/${resource.slug}`,
+        'POST',
+        resource.live_validation !== false && !saving,
+        formData,
+        setErrors,
+        nodes,
+    );
 
     const handleFieldChange = async (name: string, value: unknown) => {
         const prevState = formData;
@@ -188,7 +195,15 @@ export default function ResourceCreate({
                     </div>
                 )}
 
-                <form onFocus={validation.onFocus} onBlur={validation.onBlur} data-asaka-form="record" data-asaka-live={liveResponses} data-asaka-live-error={liveError ? 'true' : undefined} onSubmit={handleSubmit} className="space-y-5">
+                <form
+                    onFocus={validation.onFocus}
+                    onBlur={validation.onBlur}
+                    data-asaka-form="record"
+                    data-asaka-live={liveResponses}
+                    data-asaka-live-error={liveError ? 'true' : undefined}
+                    onSubmit={handleSubmit}
+                    className="space-y-5"
+                >
                     <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900">
                         {errors._form && (
                             <div

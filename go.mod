@@ -5,7 +5,7 @@ go 1.27
 ignore ./node_modules
 
 require (
-	github.com/qalainau/asaka v0.65.1
+	github.com/qalainau/asaka v0.65.2
 	go.laravel.com v0.7.0
 	golang.org/x/crypto v0.62.0
 )
