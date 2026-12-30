@@ -61,9 +61,14 @@ func Options() laravel.Options {
 }
 
 func share(r *web.Request) (inertia.Props, error) {
+	cfg := config.From(r)
+	gaID := ""
+	if cfg.App.Env == "production" {
+		gaID = os.Getenv("GA_MEASUREMENT_ID")
+	}
 	return inertia.Props{
-		"name":   config.From(r).App.Name,
+		"name":   cfg.App.Name,
 		"status": r.Session().Get("status"),
-		"ga_id":  os.Getenv("GA_MEASUREMENT_ID"),
+		"ga_id":  gaID,
 	}, nil
 }
